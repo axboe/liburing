@@ -65,9 +65,19 @@ See
 for details on the possible error codes.  In addition to those, this
 function can also return
 .B -ETIME
-if a completion was not received within the specified timeframe, or
+if no submission queue entries were submitted and a completion was not
+received within the specified timeframe, or
 .B -EAGAIN
 if the queue was full and it couldn't queue the timeout request.
+If entries were submitted and no completion was received within the specified
+timeframe, or the wait was interrupted by a signal, the number of submitted
+entries is returned and
+.I *cqe_ptr
+is set to
+.BR NULL .
+Callers must check
+.I *cqe_ptr
+before using it.
 Note that in earlier versions of the liburing library, the return value was 0
 on success.
 .SH SEE ALSO
