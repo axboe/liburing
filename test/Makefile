@@ -277,6 +277,7 @@ test_srcs := \
 	sq-poll-dup.c \
 	sqpoll-exit-hang.c \
 	sq-poll-kthread.c \
+	sqpoll-sanitize.c \
 	sq-poll-share.c \
 	sqpoll-sleep.c \
 	sq-space_left.c \
