@@ -484,8 +484,6 @@ static int __io_uring_submit(struct io_uring *ring, unsigned submitted,
 	unsigned flags = ring_enter_flags(ring);
 	int ret;
 
-	liburing_sanitize_ring(ring);
-
 	if (sq_ring_needs_enter(ring, submitted, &flags) || cq_needs_enter) {
 		if (cq_needs_enter)
 			flags |= IORING_ENTER_GETEVENTS;
@@ -500,6 +498,7 @@ static int __io_uring_submit(struct io_uring *ring, unsigned submitted,
 
 static int __io_uring_submit_and_wait(struct io_uring *ring, unsigned wait_nr)
 {
+	liburing_sanitize_ring(ring);
 	return __io_uring_submit(ring, __io_uring_flush_sq(ring), wait_nr, false);
 }
 
@@ -525,6 +524,7 @@ int io_uring_submit_and_wait(struct io_uring *ring, unsigned wait_nr)
 
 int io_uring_submit_and_get_events(struct io_uring *ring)
 {
+	liburing_sanitize_ring(ring);
 	return __io_uring_submit(ring, __io_uring_flush_sq(ring), 0, true);
 }
 
