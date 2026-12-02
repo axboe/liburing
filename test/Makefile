@@ -239,6 +239,7 @@ test_srcs := \
 	register-restrictions.c \
 	rename.c \
 	resize-mmap-fail.c \
+	resize-pending.c \
 	resize-rings.c \
 	ringbuf-loop.c \
 	ringbuf-read.c \
