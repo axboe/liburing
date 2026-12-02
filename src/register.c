@@ -508,11 +508,21 @@ out:
 	return ret;
 }
 
-int io_uring_register_wait_reg(struct io_uring __maybe_unused *ring,
-			       struct io_uring_reg_wait __maybe_unused *reg,
-			       int __maybe_unused nr)
+int io_uring_register_wait_reg(struct io_uring *ring,
+			       struct io_uring_reg_wait *reg, int nr)
 {
-	return -EINVAL;
+	struct io_uring_region_desc rd = { };
+	struct io_uring_mem_region_reg mr = { };
+
+	if (nr <= 0)
+		return -EINVAL;
+
+	rd.user_addr = (uint64_t) (uintptr_t) reg;
+	rd.size = (uint64_t) nr * sizeof(struct io_uring_reg_wait);
+	rd.flags = IORING_MEM_REGION_TYPE_USER;
+	mr.region_uptr = (uint64_t) (uintptr_t) &rd;
+	mr.flags = IORING_MEM_REGION_REG_WAIT_ARG;
+	return io_uring_register_region(ring, &mr);
 }
 
 int io_uring_register_region(struct io_uring *ring,
