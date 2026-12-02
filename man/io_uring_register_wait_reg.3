@@ -27,6 +27,40 @@ of
 .I nr
 entries.
 
+.PP
+The wait region is registered with the kernel through
+.BR io_uring_register_region (3)
+using
+.I IORING_REGISTER_MEM_REGION
+with the
+.I IORING_MEM_REGION_REG_WAIT_ARG
+flag, so the same constraints apply:
+.I reg
+must be page aligned, and the size of the region,
+.IR nr " * sizeof(struct io_uring_reg_wait)"
+(64 bytes per entry), must be a multiple of the page size. In other words,
+.I nr
+must be a multiple of the page size divided by 64, which is 64 entries on
+4 KiB pages, 256 on 16 KiB pages and 1024 on 64 KiB pages.
+.PP
+Because the region has to be installed before the ring can accept waiters, the
+ring must be created with
+.I IORING_SETUP_R_DISABLED
+and enabled with
+.BR io_uring_enable_rings (3)
+after the region has been registered. A ring that is already enabled fails
+with
+.IR -EINVAL .
+Only one wait region may be registered per ring; a second attempt fails with
+.IR -EBUSY .
+.PP
+Registered waits cannot be used on rings created with
+.IR IORING_SETUP_IOPOLL .
+The region itself can be registered, but
+.BR io_uring_submit_and_wait_reg (3)
+fails with
+.IR -EINVAL .
+.PP
 Wait regions allow registering timeout and signal mask information that can
 be reused across multiple wait operations without copying the data for each
 call. This is used in conjunction with
@@ -38,7 +72,19 @@ See
 for registering the underlying memory region.
 
 .SH RETURN VALUE
-Returns 0 on success. On error, a negative errno value is returned.
+Returns 0 on success. On error, a negative errno value is returned, which can
+be
+.I -EINVAL
+(invalid
+.I nr
+or alignment, or the ring was not created with
+.IR IORING_SETUP_R_DISABLED ),
+.I -EBUSY
+(a wait region is already registered),
+.I -EFAULT
+or
+.I -EOVERFLOW
+for a region that cannot be pinned.
 .SH SEE ALSO
 .BR io_uring_submit_and_wait_reg (3),
 .BR io_uring_register_region (3),
