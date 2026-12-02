@@ -11,5 +11,6 @@ int io_uring_mmap(int fd, struct io_uring_params *p, struct io_uring_sq *sq,
 void io_uring_setup_ring_pointers(struct io_uring_params *p,
 				  struct io_uring_sq *sq,
 				  struct io_uring_cq *cq);
+unsigned __io_uring_publish_sq(struct io_uring *ring);
 
 #endif

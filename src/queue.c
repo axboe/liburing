@@ -5,6 +5,7 @@
 #include "syscall.h"
 #include "liburing.h"
 #include "int_flags.h"
+#include "setup.h"
 #include "liburing/sanitize.h"
 #include "liburing/io_uring.h"
 
@@ -241,10 +242,11 @@ unsigned io_uring_peek_batch_cqe(struct io_uring *ring,
 }
 
 /*
- * Sync internal state with kernel ring state on the SQ side. Returns the
- * number of pending items in the SQ ring, for the shared ring.
+ * Publish any SQEs that have been prepared but not submitted yet, so that the
+ * kernel can see them. Returns the number of pending items in the SQ ring, for
+ * the shared ring.
  */
-static unsigned __io_uring_flush_sq(struct io_uring *ring)
+unsigned __io_uring_publish_sq(struct io_uring *ring)
 {
 	struct io_uring_sq *sq = &ring->sq;
 	unsigned tail = sq->sqe_tail;
@@ -279,6 +281,15 @@ static unsigned __io_uring_flush_sq(struct io_uring *ring)
 	* so they're available for us to write to.
 	*/
 	return tail - IO_URING_READ_ONCE(*sq->khead);
+}
+
+/*
+ * Sync internal state with kernel ring state on the SQ side. Returns the
+ * number of pending items in the SQ ring, for the shared ring.
+ */
+static unsigned __io_uring_flush_sq(struct io_uring *ring)
+{
+	return __io_uring_publish_sq(ring);
 }
 
 /*
