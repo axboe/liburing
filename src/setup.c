@@ -164,6 +164,32 @@ err:
 }
 
 /*
+ * Directly map SQ slots to SQEs. Use the entry count in 'p' that sized the
+ * mapping, as the ring in the kernel may have been resized since.
+ */
+static void io_uring_init_sq_array(const struct io_uring_params *p,
+				   struct io_uring_sq *sq)
+{
+	unsigned index;
+
+	if (p->flags & IORING_SETUP_NO_SQARRAY)
+		return;
+	for (index = 0; index < p->sq_entries; index++)
+		sq->array[index] = index;
+}
+
+/*
+ * IOPOLL always needs to enter, except if SQPOLL is set as well.
+ * Use an internal flag to check for this.
+ */
+static void io_uring_init_cq_enter(struct io_uring *ring)
+{
+	if ((ring->flags & (IORING_SETUP_IOPOLL|IORING_SETUP_SQPOLL)) ==
+			IORING_SETUP_IOPOLL)
+		ring->int_flags |= INT_FLAG_CQ_ENTER;
+}
+
+/*
  * For users that want to specify sq_thread_cpu or sq_thread_idle, this
  * interface is a convenient helper for mmap()ing the rings.
  * Returns -errno on error, or zero on success.  On success, 'ring'
@@ -177,9 +203,11 @@ __cold int io_uring_queue_mmap(int fd, struct io_uring_params *p,
 	memset(ring, 0, sizeof(*ring));
 	ret = io_uring_mmap(fd, p, &ring->sq, &ring->cq);
 	if (!ret) {
+		io_uring_init_sq_array(p, &ring->sq);
 		ring->flags = p->flags;
 		ring->features = p->features;
 		ring->ring_fd = ring->enter_ring_fd = fd;
+		io_uring_init_cq_enter(ring);
 	}
 	return ret;
 }
@@ -395,8 +423,6 @@ int __io_uring_queue_init_params(unsigned entries, struct io_uring *ring,
 				 size_t buf_size)
 {
 	int fd, ret = 0;
-	unsigned *sq_array;
-	unsigned sq_entries, index;
 
 	memset(ring, 0, sizeof(*ring));
 
@@ -435,18 +461,9 @@ int __io_uring_queue_init_params(unsigned entries, struct io_uring *ring,
 		}
 	} else {
 		io_uring_setup_ring_pointers(p, &ring->sq, &ring->cq);
+		io_uring_init_sq_array(p, &ring->sq);
 	}
 
-	/*
-	 * Directly map SQ slots to SQEs
-	 */
-	sq_entries = ring->sq.ring_entries;
-
-	if (!(p->flags & IORING_SETUP_NO_SQARRAY)) {
-		sq_array = ring->sq.array;
-		for (index = 0; index < sq_entries; index++)
-			sq_array[index] = index;
-	}
 	ring->features = p->features;
 	ring->flags = p->flags;
 	ring->enter_ring_fd = fd;
@@ -456,13 +473,7 @@ int __io_uring_queue_init_params(unsigned entries, struct io_uring *ring,
 	} else {
 		ring->ring_fd = fd;
 	}
-	/*
-	 * IOPOLL always needs to enter, except if SQPOLL is set as well.
-	 * Use an internal flag to check for this.
-	 */
-	if ((ring->flags & (IORING_SETUP_IOPOLL|IORING_SETUP_SQPOLL)) ==
-			IORING_SETUP_IOPOLL)
-		ring->int_flags |= INT_FLAG_CQ_ENTER;
+	io_uring_init_cq_enter(ring);
 
 	return ret;
 }
