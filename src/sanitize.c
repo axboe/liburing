@@ -129,8 +129,20 @@ void liburing_sanitize_ring(struct io_uring *ring)
 {
 	struct io_uring_sq *sq = &ring->sq;
 	struct io_uring_sqe *sqe;
-	unsigned head = io_uring_load_sq_head(ring);
 	unsigned shift = io_uring_sqe_shift(ring);
+	unsigned head;
+
+	if (ring->flags & IORING_SETUP_SQ_REWIND)
+		return;
+
+	/*
+	 * With SQPOLL, SQEs past the SQ head may be complete, so check only the
+	 * new SQEs from sq->sqe_head. Must run before __io_uring_flush_sq().
+	 */
+	if (ring->flags & IORING_SETUP_SQPOLL)
+		head = sq->sqe_head;
+	else
+		head = io_uring_load_sq_head(ring);
 
 	while (head != sq->sqe_tail) {
 		sqe = &sq->sqes[(head & sq->ring_mask) << shift];
