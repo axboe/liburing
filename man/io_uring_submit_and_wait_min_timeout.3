@@ -111,7 +111,17 @@ See
 for details on the other possible error codes.  In addition to those, this
 function can also return
 .B -ETIME
-if a completion was not received within the specified timeframe.
+if no submission queue entries were submitted and a completion was not
+received within the specified timeframe.
+If entries were submitted and no completion was received within the specified
+timeframe, or the wait was interrupted by a signal, the number of submitted
+entries is returned and
+.I *cqe_ptr
+is set to
+.BR NULL .
+Callers must check
+.I *cqe_ptr
+before using it.
 .SH SEE ALSO
 .BR io_uring_queue_init_params (3),
 .BR io_uring_get_sqe (3),
