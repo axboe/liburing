@@ -472,6 +472,14 @@ int io_uring_resize_rings(struct io_uring *ring, struct io_uring_params *p)
 	memset(&p->sq_off, 0, sizeof(p->sq_off));
 	memset(&p->cq_off, 0, sizeof(p->cq_off));
 
+	/*
+	 * The kernel only copies SQEs in the published range [sq.head, sq.tail)
+	 * when it moves the rings. Publish anything the application has
+	 * prepared but not submitted yet, otherwise those slots are zeroed in
+	 * the new SQ array mapping and the next submit posts a zeroed SQE.
+	 */
+	__io_uring_publish_sq(ring);
+
 	ret = do_register(ring, IORING_REGISTER_RESIZE_RINGS, p, 1);
 	if (ret < 0)
 		goto out;
