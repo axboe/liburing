@@ -50,6 +50,7 @@ static ssize_t await_##operation(					\
 {									\
 	struct io_uring_sqe *sqe = io_uring_get_sqe(pctx->ring);	\
 	struct io_uring_cqe *cqe;					\
+	int res;							\
 									\
 	if (!sqe)							\
 		return -1;						\
@@ -59,9 +60,10 @@ static ssize_t await_##operation(					\
 	swapcontext(&pctx->ctx_fnew, &pctx->ctx_main);			\
 	io_uring_peek_cqe(pctx->ring, &cqe);				\
 	assert(cqe);							\
+	res = cqe->res;							\
 	io_uring_cqe_seen(pctx->ring, cqe);				\
 									\
-	return cqe->res;						\
+	return res;							\
 }
 
 DEFINE_AWAIT_OP(readv)
