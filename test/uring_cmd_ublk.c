@@ -263,9 +263,10 @@ static int __ublk_ctrl_cmd(struct ublk_dev *dev,
 		ublk_err("wait cqe: %s\n", strerror(-ret));
 		return ret;
 	}
+	ret = cqe->res;
 	io_uring_cqe_seen(&dev->ring, cqe);
 
-	return cqe->res;
+	return ret;
 }
 
 static int ublk_ctrl_start_dev(struct ublk_dev *dev,
