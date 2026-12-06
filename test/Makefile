@@ -229,6 +229,7 @@ test_srcs := \
 	recv-msgall-stream.c \
 	recv-mshot-drain.c \
 	recv-mshot-fair.c \
+	recv-mshot-limit.c \
 	recv-multishot.c \
 	recvmsg-inc-tail.c \
 	reg-fd-only.c \
