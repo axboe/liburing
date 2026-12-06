@@ -80,15 +80,16 @@ static int submit_cmd_sqe(struct io_uring *ring, int32_t fd,
 static int receive_cqe(struct io_uring *ring)
 {
 	struct io_uring_cqe *cqe;
-	int err;
+	int err, res;
 
 	err = io_uring_wait_cqe(ring, &cqe);
 	assert(err ==  0);
 	assert(cqe->user_data == USERDATA);
+	res = cqe->res;
 	io_uring_cqe_seen(ring, cqe);
 
 	/* Return the result of the operation */
-	return cqe->res;
+	return res;
 }
 
 /*
