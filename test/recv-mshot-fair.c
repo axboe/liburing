@@ -2,7 +2,8 @@
 /*
  * Test that fairness exists between multiple streams, and that setting
  * optlen is honored in terms of terminating a multishot request when
- * a certain byte limit is reached.
+ * a certain byte limit is reached. Run with buffers of a few sizes, smaller
+ * and larger than the per-invocation limit.
  */
 #include <errno.h>
 #include <stdio.h>
@@ -21,7 +22,6 @@
 #define RECV_BIDS	2048
 #define RECV_BID_MASK	(RECV_BIDS - 1)
 #define RECV_BGID	8
-#define RECV_BID_SZ	32
 
 #define PORT	10210
 #define HOST	"127.0.0.1"
@@ -32,6 +32,9 @@ static bool no_iter_support;
 static bool no_limit_support;
 
 static int use_port = PORT;
+static int buf_sz;
+/* how far a stream may go over PER_ITER_LIMIT: one non-bundle receive */
+static int slack;
 
 struct recv_data {
 	pthread_barrier_t connect;
@@ -164,7 +167,7 @@ static int recv_get_cqe(struct io_uring *ring,
 					int diff = bytes_since_last - PER_ITER_LIMIT;
 
 					if (bytes_since_last > PER_ITER_LIMIT &&
-					    diff > RECV_BID_SZ)
+					    diff > slack)
 						rd->unfair++;
 				}
 				last_rd = rd;
@@ -270,7 +273,7 @@ static void *recv_fn(void *data)
 	}
 
 	ring_setup = 1;
-	if (posix_memalign(&buf, 4096, NR_RDS * rds[0].max_sends * 4096))
+	if (posix_memalign(&buf, 4096, RECV_BIDS * buf_sz))
 		goto err;
 
 	brflags = 0;
@@ -285,7 +288,7 @@ static void *recv_fn(void *data)
 	}
 
 	ptr = buf;
-	buf_len = RECV_BID_SZ;
+	buf_len = buf_sz;
 	for (i = 0; i < RECV_BIDS; i++) {
 		io_uring_buf_ring_add(br, ptr, buf_len, i, RECV_BID_MASK, i);
 		ptr += buf_len;
@@ -547,14 +550,23 @@ static int run_tests(void)
 
 int main(int argc, char *argv[])
 {
-	int ret;
+	static const int buf_szs[] = { 32, 512, 4096 };
+	int ret, i;
 
 	if (argc > 1)
 		return T_EXIT_SKIP;
 
-	ret = run_tests();
-	if (ret != T_EXIT_PASS)
-		return ret;
+	for (i = 0; i < ARRAY_SIZE(buf_szs); i++) {
+		buf_sz = buf_szs[i];
+		slack = buf_sz < PER_ITER_LIMIT ? buf_sz : PER_ITER_LIMIT;
+		ret = run_tests();
+		if (ret == T_EXIT_SKIP)
+			return ret;
+		if (ret != T_EXIT_PASS) {
+			fprintf(stderr, "failed with %d byte buffers\n", buf_sz);
+			return ret;
+		}
+	}
 
 	return T_EXIT_PASS;
 }
