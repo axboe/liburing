@@ -619,6 +619,103 @@ static void clean_server(struct t_executor *ctx)
 	clean_server_noring(ctx);
 }
 
+static int recv_byte(struct t_executor *ctx, unsigned char value, bool transmit,
+		     __u64 *offset)
+{
+	struct __kernel_timespec timeout = { .tv_sec = 5 };
+	struct io_uring_zcrx_cqe *rcqe;
+	struct io_uring_cqe *cqe;
+	struct io_uring_sqe *sqe;
+	int ret;
+
+	sqe = io_uring_get_sqe(&ctx->ring);
+	test_io_uring_prep_zcrx(sqe, ctx->fds[0], ctx->reg.zcrx.zcrx_id);
+	sqe->len = 1;
+	if (transmit && send(ctx->fds[1], &value, 1, MSG_NOSIGNAL) != 1)
+		t_error(1, errno, "send byte");
+	ret = io_uring_submit(&ctx->ring);
+	if (ret != 1)
+		return ret < 0 ? ret : -EINVAL;
+	ret = io_uring_wait_cqe_timeout(&ctx->ring, &cqe, &timeout);
+	if (ret) {
+		fprintf(stderr, "receive data completion: %s (%d)\n", strerror(-ret), ret);
+		return ret;
+	}
+	ret = cqe->res;
+	if (ret == 1 && (cqe->flags & IORING_CQE_F_MORE)) {
+		rcqe = (void *)(cqe + 1);
+		*offset = rcqe->off & ~IORING_ZCRX_AREA_MASK;
+		if (*offset >= ctx->reg.area.len ||
+		    ((unsigned char *)def_area_mem)[*offset] != value)
+			ret = -EIO;
+	} else if (ret >= 0) {
+		ret = -EINVAL;
+	}
+	io_uring_cqe_seen(&ctx->ring, cqe);
+	if (ret < 0)
+		return ret;
+	ret = io_uring_wait_cqe_timeout(&ctx->ring, &cqe, &timeout);
+	if (ret) {
+		fprintf(stderr, "receive terminal completion: %s (%d)\n",
+			strerror(-ret), ret);
+		return ret;
+	}
+	ret = cqe->res || (cqe->flags & IORING_CQE_F_MORE) ? -EINVAL : 0;
+	io_uring_cqe_seen(&ctx->ring, cqe);
+	return ret;
+}
+
+static int test_fallback_reclaim(void)
+{
+	struct t_executor ctx;
+	__u64 offset, held = 0;
+	unsigned int nr_bufs, i;
+	int ret;
+
+	ret = prep_server(&ctx);
+	if (ret)
+		return ret;
+	nr_bufs = ctx.reg.area.len / ctx.reg.zcrx.rx_buf_len;
+	for (i = 0; i < nr_bufs; i++) {
+		ret = recv_byte(&ctx, i, true, &offset);
+		if (ret) {
+			fprintf(stderr, "fill buffer %u/%u: %s (%d)\n",
+				i + 1, nr_bufs, strerror(-ret), ret);
+			goto out;
+		}
+		if (!i)
+			held = offset;
+	}
+	ret = recv_byte(&ctx, nr_bufs, true, &offset);
+	if (ret != -ENOMEM) {
+		fprintf(stderr, "held buffers must exhaust the pool, got %d\n", ret);
+		ret = -EINVAL;
+		goto out;
+	}
+	puts("Unreturned buffers correctly exhaust the fallback pool");
+
+	/* Queue the return without flushing so allocation must reclaim it. */
+	ctx.rq.rqes[0] = (struct io_uring_zcrx_rqe) {
+		.off = held | ctx.reg.area.rq_area_token,
+		.len = 1,
+	};
+	io_uring_smp_store_release(ctx.rq.ktail, ++ctx.rq.rq_tail);
+	ret = recv_byte(&ctx, nr_bufs, false, &offset);
+	if (ret) {
+		fprintf(stderr, "queued fallback return was not reused: %d\n", ret);
+		goto out;
+	}
+	if (offset != held || io_uring_smp_load_acquire(ctx.rq.khead) != 1) {
+		fprintf(stderr, "fallback did not consume and reuse the returned buffer\n");
+		ret = -EINVAL;
+		goto out;
+	}
+	puts("Queued fallback return reclaimed without an explicit RQ flush");
+out:
+	clean_server(&ctx);
+	return ret;
+}
+
 static int test_invalid_recv(void)
 {
 	struct io_uring_cqe *cqe;
@@ -1222,6 +1319,12 @@ static int run_tests(void)
 	ret = test_recv();
 	if (ret) {
 		fprintf(stderr, "test_recv() failed %i\n", ret);
+		return T_EXIT_FAIL;
+	}
+
+	ret = test_fallback_reclaim();
+	if (ret) {
+		fprintf(stderr, "test_fallback_reclaim() failed %i\n", ret);
 		return T_EXIT_FAIL;
 	}
 
