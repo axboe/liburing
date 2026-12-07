@@ -20,18 +20,35 @@ jobs:
       - name: Get commit list
         id: get_commit_list
         env:
-          FIRST_EVENT_COMMIT: ${{ github.event.commits[0].id }}
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CURRENT_SHA: ${{ github.sha }}
         run: |
-          git config core.abbrev 12;
-          ( \
-            ( \
-              git log --pretty="%h" --reverse "${FIRST_EVENT_COMMIT}^...${CURRENT_SHA}" || \
-              (printf "%s" "$CURRENT_SHA" | head -c 12) \
-            ) | awk '{ print "id" NR "=" $1 }' \
-          ) > "$GITHUB_OUTPUT";
-          echo "List of tested commits:" > "$GITHUB_STEP_SUMMARY";
-          cat "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY";
+          git config core.abbrev 12
+          commits=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if git rev-parse --verify "${CURRENT_SHA}^2" >/dev/null 2>&1; then
+              commits=$(git log --pretty="%h" --reverse "${CURRENT_SHA}^1..${CURRENT_SHA}")
+            elif [ -n "$PR_BASE_SHA" ] && [ -n "$PR_HEAD_SHA" ] &&
+                 git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null &&
+                 git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
+              commits=$(git log --pretty="%h" --reverse "${PR_BASE_SHA}..${PR_HEAD_SHA}")
+            fi
+          elif [ -n "$BEFORE_SHA" ] &&
+               [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] &&
+               git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            commits=$(git log --pretty="%h" --reverse "${BEFORE_SHA}..${CURRENT_SHA}")
+          fi
+
+          if [ -z "$commits" ]; then
+            commits=$(git rev-parse --short=12 "$CURRENT_SHA")
+          fi
+
+          printf '%s\n' "$commits" | awk '{ print "id" NR "=" $1 }' > "$GITHUB_OUTPUT"
+          echo "List of tested commits:" > "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY"
 
     outputs:
       commit_list: ${{ toJson(steps.*.outputs.*) }}
@@ -369,11 +386,7 @@ jobs:
 
 
   codespell:
-    needs: get_commit_list
     runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        commit: ${{ fromJson(needs.get_commit_list.outputs.commit_list) }}
 
     steps:
       - name: Checkout source
@@ -392,11 +405,7 @@ jobs:
 
 
   shellcheck:
-    needs: get_commit_list
     runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        commit: ${{ fromJson(needs.get_commit_list.outputs.commit_list) }}
 
     steps:
       - name: Checkout source
