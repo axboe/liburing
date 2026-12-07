@@ -606,6 +606,25 @@ if compile_prog "" "" "ublk_header"; then
 fi
 print_config "ublk_header" "$ublk_header"
 
+##########################################
+# check for compiler -fbounds-safety, used to build the bounds-safety tests
+has_bounds_safety="no"
+cat > $TMPC << EOF
+#if !defined(__has_feature)
+#error no __has_feature
+#elif !__has_feature(bounds_safety)
+#error no bounds_safety
+#endif
+int main(int argc, char **argv)
+{
+  return 0;
+}
+EOF
+if compile_prog "-fbounds-safety" "" "bounds_safety"; then
+  has_bounds_safety="yes"
+fi
+print_config "has_bounds_safety" "$has_bounds_safety"
+
 if test "$liburing_nolibc" = "yes"; then
   output_sym "CONFIG_NOLIBC"
 fi
@@ -650,6 +669,9 @@ if test "$futexv" = "yes"; then
 fi
 if test "$ublk_header" = "yes"; then
   output_sym "CONFIG_HAVE_UBLK_HEADER"
+fi
+if test "$has_bounds_safety" = "yes"; then
+  output_sym "CONFIG_HAVE_BOUNDS_SAFETY"
 fi
 if test "$use_sanitizer" = "yes"; then
   output_sym "CONFIG_USE_SANITIZER"
