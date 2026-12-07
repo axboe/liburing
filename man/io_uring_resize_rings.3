@@ -40,8 +40,17 @@ load a given ring will see. If overflow conditions are seen for the CQ ring,
 then resizing it larger may be a good idea.
 
 When a ring is resized, any pending SQ or CQ entries are copied along the
-way. It is not legal to resize a CQ ring that is in an overflow condition,
-and attempting to do so will fail.
+way. For the SQ ring, this covers only entries that have already been
+submitted to the kernel. It is not legal to resize a CQ ring that is in an
+overflow condition, and attempting to do so will fail.
+
+SQEs obtained with
+.BR io_uring_get_sqe (3)
+that have not yet been submitted with
+.BR io_uring_submit (3)
+are not copied to the new ring and will be lost. The application must
+submit all prepared SQEs, leaving the SQ ring idle, before calling
+.BR io_uring_resize_rings (3).
 
 Currently doesn't support resizing rings setup with
 .B IORING_SETUP_NO_MMAP .
