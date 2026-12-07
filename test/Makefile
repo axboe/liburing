@@ -275,6 +275,7 @@ test_srcs := \
 	sq-poll-kthread.c \
 	sq-poll-share.c \
 	sqpoll-sleep.c \
+	sq-rewind-submit-wait.c \
 	sq-space_left.c \
 	sqe-mixed-boundary.c \
 	sqe-mixed-nop.c \
@@ -365,6 +366,8 @@ helpers.o: helpers.c
 	$(QUIET_CC)$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ -c $<
 
 LIBURING := $(shell if [ -e ../src/liburing.a ]; then echo ../src/liburing.a; fi)
+
+sq-rewind-submit-wait.t: ../src/queue.c
 
 %.t: %.c $(helpers) helpers.h $(LIBURING)
 	$(QUIET_CC)$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(helpers) $(LDFLAGS)

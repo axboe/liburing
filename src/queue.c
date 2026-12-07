@@ -130,6 +130,18 @@ static int _io_uring_get_cqe(struct io_uring *ring,
 			break;
 		}
 
+		/*
+		 * The kernel returns immediately on a short SQ_REWIND submit.
+		 * Retrying would resubmit from slot zero or wait for completions
+		 * from requests that were never submitted.
+		 */
+		if ((ring->flags & IORING_SETUP_SQ_REWIND) &&
+		    (unsigned) ret < data->submit) {
+			if (!cqe)
+				__io_uring_peek_cqe(ring, &cqe, NULL);
+			err = ret;
+			break;
+		}
 		data->submit -= ret;
 		if (cqe)
 			break;
