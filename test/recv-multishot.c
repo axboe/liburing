@@ -477,9 +477,11 @@ cleanup:
 static int test_recvmsg_validate(void)
 {
 	struct io_uring_recvmsg_out *o;
-	unsigned char buf[64];
+	struct cmsghdr *cmsg, *next;
+	unsigned char buf[128] __attribute__((aligned(sizeof(size_t))));
 	struct msghdr msgh;
 	unsigned int len;
+	size_t cspace;
 
 	memset(buf, 0, sizeof(buf));
 	memset(&msgh, 0, sizeof(msgh));
@@ -514,6 +516,23 @@ static int test_recvmsg_validate(void)
 	if (io_uring_recvmsg_validate(buf, 64, &msgh))
 		return -1;
 
+	/* o->controllen > msgh.msg_controllen must be rejected */
+	msgh.msg_namelen = 4;
+	msgh.msg_controllen = sizeof(struct cmsghdr);
+	o->controllen = (unsigned int)(sizeof(struct cmsghdr) + 1);
+	if (io_uring_recvmsg_validate(buf, sizeof(buf), &msgh))
+		return -1;
+	if (io_uring_recvmsg_cmsg_firsthdr(o, &msgh))
+		return -1;
+	/* o->controllen < msgh.msg_controllen (partially filled control buf) is valid */
+	msgh.msg_controllen = 2 * sizeof(struct cmsghdr);
+	o->controllen = (unsigned int)sizeof(struct cmsghdr);
+	if (!io_uring_recvmsg_validate(buf, sizeof(buf), &msgh))
+		return -1;
+	if (!io_uring_recvmsg_cmsg_firsthdr(o, &msgh))
+		return -1;
+	o->controllen = 0;
+
 	msgh.msg_namelen = 4;
 	msgh.msg_controllen = 8;
 	len = io_uring_recvmsg_payload_length(o, 64, &msgh);
@@ -528,6 +547,54 @@ static int test_recvmsg_validate(void)
 	msgh.msg_namelen = 40;
 	msgh.msg_controllen = 30;
 	if (io_uring_recvmsg_payload_length(o, 64, &msgh) != 0)
+		return -1;
+
+	/* near-MAX msg_controllen must return 0 without pointer-overflow UB */
+	msgh.msg_namelen = 4;
+	memset(&msgh.msg_controllen, 0xff, sizeof(msgh.msg_controllen));
+	msgh.msg_controllen -= 8;
+	if (io_uring_recvmsg_payload_length(o, 64, &msgh) != 0)
+		return -1;
+
+	/* cmsg_nexthdr bounds and wraparound checks */
+	memset(buf, 0, sizeof(buf));
+	cspace = CMSG_SPACE(4);
+	msgh.msg_namelen = 8;
+	msgh.msg_controllen = 2 * cspace;
+	o->controllen = 0;
+	cmsg = (struct cmsghdr *)((unsigned char *)io_uring_recvmsg_name(o) +
+				  msgh.msg_namelen);
+	/* NULL firsthdr must not perform NULL + o->controllen */
+	if (io_uring_recvmsg_cmsg_nexthdr(o, &msgh, cmsg))
+		return -1;
+
+	o->controllen = (unsigned int)(2 * cspace);
+	if (!io_uring_recvmsg_validate(buf, sizeof(buf), &msgh))
+		return -1;
+	cmsg = io_uring_recvmsg_cmsg_firsthdr(o, &msgh);
+	if (!cmsg)
+		return -1;
+
+	/* cmsg_len wraparound in CMSG_ALIGN / pointer step must return NULL */
+	memset(&cmsg->cmsg_len, 0xff, sizeof(cmsg->cmsg_len));
+	if (io_uring_recvmsg_cmsg_nexthdr(o, &msgh, cmsg))
+		return -1;
+	cmsg->cmsg_len -= 3;
+	if (io_uring_recvmsg_cmsg_nexthdr(o, &msgh, cmsg))
+		return -1;
+
+	/* valid first cmsg but malformed (zero-length) second cmsg */
+	cmsg->cmsg_len = CMSG_LEN(4);
+	next = (struct cmsghdr *)((unsigned char *)cmsg + CMSG_ALIGN(cmsg->cmsg_len));
+	next->cmsg_len = 0;
+	if (io_uring_recvmsg_cmsg_nexthdr(o, &msgh, cmsg))
+		return -1;
+
+	/* valid two-element cmsg chain */
+	next->cmsg_len = CMSG_LEN(4);
+	if (io_uring_recvmsg_cmsg_nexthdr(o, &msgh, cmsg) != next)
+		return -1;
+	if (io_uring_recvmsg_cmsg_nexthdr(o, &msgh, next))
 		return -1;
 
 	return 0;

@@ -1204,19 +1204,28 @@ IOURINGINLINE struct io_uring_recvmsg_out *
 io_uring_recvmsg_validate(void *buf, int buf_len, struct msghdr *msgh)
 	LIBURING_NOEXCEPT
 {
-	unsigned long ulen = (unsigned long)(unsigned int)buf_len;
-	unsigned long hdr  = sizeof(struct io_uring_recvmsg_out);
-	unsigned long namelen    = msgh->msg_namelen;
-	unsigned long controllen = msgh->msg_controllen;
+	struct io_uring_recvmsg_out *o;
+	size_t ulen;
+	size_t hdr = sizeof(*o);
+	size_t namelen;
+	size_t controllen;
 
-	if (buf_len < 0 || ulen < hdr)
+	if (!buf || !msgh || buf_len < 0)
 		return NULL;
+	ulen = (size_t) (unsigned int) buf_len;
+	if (ulen < hdr)
+		return NULL;
+	namelen = (size_t) msgh->msg_namelen;
+	controllen = (size_t) msgh->msg_controllen;
 	/* check each addition separately to avoid integer overflow */
 	if (namelen > ulen - hdr)
 		return NULL;
 	if (controllen > ulen - hdr - namelen)
 		return NULL;
-	return (struct io_uring_recvmsg_out *)buf;
+	o = (struct io_uring_recvmsg_out *) buf;
+	if ((size_t) o->controllen > controllen)
+		return NULL;
+	return o;
 }
 
 IOURINGINLINE void *io_uring_recvmsg_name(struct io_uring_recvmsg_out *o)
@@ -1230,11 +1239,14 @@ io_uring_recvmsg_cmsg_firsthdr(struct io_uring_recvmsg_out *o,
 			       struct msghdr *msgh)
 	LIBURING_NOEXCEPT
 {
-	if (o->controllen < sizeof(struct cmsghdr))
+	if (!o || !msgh)
+		return NULL;
+	if ((size_t) o->controllen < sizeof(struct cmsghdr) ||
+	    (size_t) o->controllen > (size_t) msgh->msg_controllen)
 		return NULL;
 
-	return (struct cmsghdr *)((unsigned char *) io_uring_recvmsg_name(o) +
-			msgh->msg_namelen);
+	return (struct cmsghdr *) ((unsigned char *) io_uring_recvmsg_name(o) +
+			(size_t) msgh->msg_namelen);
 }
 
 IOURINGINLINE struct cmsghdr *
@@ -1242,21 +1254,48 @@ io_uring_recvmsg_cmsg_nexthdr(struct io_uring_recvmsg_out *o, struct msghdr *msg
 			      struct cmsghdr *cmsg)
 	LIBURING_NOEXCEPT
 {
-	unsigned char *end;
+	unsigned char *first, *end, *cur;
+	struct cmsghdr *next;
+	size_t avail, cmsg_len, step, rem, next_len, next_align;
 
-	if (cmsg->cmsg_len < sizeof(struct cmsghdr))
+	if (!cmsg)
 		return NULL;
-	end = (unsigned char *) io_uring_recvmsg_cmsg_firsthdr(o, msgh) +
-		o->controllen;
-	cmsg = (struct cmsghdr *)((unsigned char *) cmsg +
-			CMSG_ALIGN(cmsg->cmsg_len));
-
-	if ((unsigned char *) (cmsg + 1) > end)
-		return NULL;
-	if (((unsigned char *) cmsg) + CMSG_ALIGN(cmsg->cmsg_len) > end)
+	first = (unsigned char *) io_uring_recvmsg_cmsg_firsthdr(o, msgh);
+	if (!first)
 		return NULL;
 
-	return cmsg;
+	end = first + (size_t) o->controllen;
+	cur = (unsigned char *) cmsg;
+	if ((uintptr_t) cur < (uintptr_t) first ||
+	    (uintptr_t) cur >= (uintptr_t) end)
+		return NULL;
+
+	avail = (size_t) (end - cur);
+	if (avail < sizeof(struct cmsghdr))
+		return NULL;
+
+	cmsg_len = (size_t) cmsg->cmsg_len;
+	if (cmsg_len < sizeof(struct cmsghdr) || cmsg_len > avail)
+		return NULL;
+
+	step = (size_t) CMSG_ALIGN(cmsg_len);
+	if (step < cmsg_len || step > avail)
+		return NULL;
+
+	rem = avail - step;
+	if (rem < sizeof(struct cmsghdr))
+		return NULL;
+
+	next = (struct cmsghdr *) (cur + step);
+	next_len = (size_t) next->cmsg_len;
+	if (next_len < sizeof(struct cmsghdr) || next_len > rem)
+		return NULL;
+
+	next_align = (size_t) CMSG_ALIGN(next_len);
+	if (next_align < next_len || next_align > rem)
+		return NULL;
+
+	return next;
 }
 
 IOURINGINLINE void *io_uring_recvmsg_payload(struct io_uring_recvmsg_out *o,
@@ -1272,15 +1311,28 @@ io_uring_recvmsg_payload_length(struct io_uring_recvmsg_out *o,
 				int buf_len, struct msghdr *msgh)
 	LIBURING_NOEXCEPT
 {
-	unsigned long payload_start, payload_end;
+	size_t ulen, hdr, namelen, controllen;
 
-	if (buf_len < 0)
+	(void) o;
+	if (!msgh || buf_len < 0)
 		return 0;
-	payload_start = (unsigned long) io_uring_recvmsg_payload(o, msgh);
-	payload_end = (unsigned long) o + buf_len;
-	if (payload_start >= payload_end)
+	ulen = (size_t) (unsigned int) buf_len;
+	hdr = sizeof(*o);
+	if (ulen < hdr)
 		return 0;
-	return (unsigned int) (payload_end - payload_start);
+	ulen -= hdr;
+
+	namelen = (size_t) msgh->msg_namelen;
+	if (namelen > ulen)
+		return 0;
+	ulen -= namelen;
+
+	controllen = (size_t) msgh->msg_controllen;
+	if (controllen > ulen)
+		return 0;
+	ulen -= controllen;
+
+	return (unsigned int) ulen;
 }
 
 IOURINGINLINE void io_uring_prep_openat2(struct io_uring_sqe *sqe, int dfd,
