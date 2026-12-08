@@ -74,6 +74,8 @@ test_srcs := \
 	b19062a56726.c \
 	b5837bd5311d.c \
 	bind-listen.c \
+	bounds-safety.c \
+	bounds-safety-annotated.c \
 	buf-ring.c \
 	buf-ring-nommap.c \
 	buf-ring-mshot.c \
@@ -378,6 +380,17 @@ LIBURING := $(shell if [ -e ../src/liburing.a ]; then echo ../src/liburing.a; fi
 
 %.t: %.c $(helpers) helpers.h $(LIBURING)
 	$(QUIET_CC)$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(helpers) $(LDFLAGS)
+
+#
+# The bounds-safety tests are built with -fbounds-safety, if the compiler has
+# it. Otherwise they are built as usual, and skip themselves when run. Only
+# the test itself gets the flag, not helpers.o.
+#
+ifdef CONFIG_HAVE_BOUNDS_SAFETY
+bounds_safety_tests := bounds-safety.t bounds-safety-annotated.t
+$(bounds_safety_tests): %.t: %.c $(helpers) helpers.h $(LIBURING)
+	$(QUIET_CC)$(CC) $(CPPFLAGS) $(CFLAGS) -fbounds-safety -o $@ $< $(helpers) $(LDFLAGS)
+endif
 
 bpf_%.tt: bpf_%.c $(helpers) helpers.h $(LIBURING) $(BPF_OUTPUT)/%.bpf.o $(BPF_OUTPUT)/%.skel.h
 	$(QUIET_CC)$(CC) $(CPPFLAGS) $(CFLAGS) -I$(BPF_OUTPUT) -o $@ $< $(helpers) $(LDFLAGS) -lbpf

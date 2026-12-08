@@ -66,6 +66,64 @@
 #endif
 
 /*
+ * Support for clang's -fbounds-safety extension.
+ *
+ * When a translation unit that includes this header is built with
+ * -fbounds-safety, pointers that index kernel-shared ring memory or are
+ * derived from integers (user_data, recvmsg buffers) are marked as unsafe
+ * so the header compiles; their bounds are managed by the ring masks and
+ * the kernel, not by the compiler.
+ *
+ * The bounds annotations on the library interface (LIBURING_COUNTED_BY and
+ * friends) are opt-in: they are only enabled when the including code also
+ * defines LIBURING_ENABLE_BOUNDS_SAFETY_ANNOTATIONS. Callers that opt in
+ * promise that every array argument holds at least the number of elements
+ * given by its count argument, and get that checked at the call site.
+ *
+ * Without -fbounds-safety, all of these macros expand to nothing and the
+ * header is unchanged.
+ */
+#if defined(__has_feature)
+#if __has_feature(bounds_safety)
+#define LIBURING_HAS_BOUNDS_SAFETY 1
+#endif
+#endif
+
+/*
+ * These use the compiler attributes and builtins directly rather than the
+ * <ptrcheck.h> macros, as the kernel UAPI headers define an empty
+ * __counted_by() of their own.
+ */
+#ifdef LIBURING_HAS_BOUNDS_SAFETY
+#define LIBURING_UNSAFE_INDEXABLE	__attribute__((__unsafe_indexable__))
+#define LIBURING_FORGE_SINGLE(type, ptr)				\
+	((type __attribute__((__single__)))				\
+	 __builtin_unsafe_forge_single((ptr)))
+#define LIBURING_FORGE_BIDI(type, ptr, size)				\
+	((type __attribute__((__bidi_indexable__)))			\
+	 __builtin_unsafe_forge_bidi_indexable((ptr), (size)))
+#else
+#define LIBURING_UNSAFE_INDEXABLE
+#define LIBURING_FORGE_SINGLE(type, ptr)	((type) (ptr))
+#define LIBURING_FORGE_BIDI(type, ptr, size)	((type) (ptr))
+#endif
+
+#if defined(LIBURING_HAS_BOUNDS_SAFETY) && \
+    defined(LIBURING_ENABLE_BOUNDS_SAFETY_ANNOTATIONS)
+#define LIBURING_COUNTED_BY(n)	__attribute__((__counted_by__(n)))
+#define LIBURING_COUNTED_BY_OR_NULL(n)	\
+	__attribute__((__counted_by_or_null__(n)))
+#define LIBURING_SIZED_BY(n)		__attribute__((__sized_by__(n)))
+#define LIBURING_SIZED_BY_OR_NULL(n)	\
+	__attribute__((__sized_by_or_null__(n)))
+#else
+#define LIBURING_COUNTED_BY(n)
+#define LIBURING_COUNTED_BY_OR_NULL(n)
+#define LIBURING_SIZED_BY(n)
+#define LIBURING_SIZED_BY_OR_NULL(n)
+#endif
+
+/*
  * barrier.h needs _LOCAL_INLINE.
  */
 #include "liburing/barrier.h"
@@ -128,8 +186,8 @@ struct io_uring_sq {
 	unsigned *kring_entries;
 	unsigned *kflags;
 	unsigned *kdropped;
-	unsigned *array;
-	struct io_uring_sqe *sqes;
+	unsigned *LIBURING_UNSAFE_INDEXABLE array;
+	struct io_uring_sqe *LIBURING_UNSAFE_INDEXABLE sqes;
 
 	unsigned sqe_head;
 	unsigned sqe_tail;
@@ -153,7 +211,7 @@ struct io_uring_cq {
 	unsigned *kring_entries;
 	unsigned *kflags;
 	unsigned *koverflow;
-	struct io_uring_cqe *cqes;
+	struct io_uring_cqe *LIBURING_UNSAFE_INDEXABLE cqes;
 
 	size_t ring_sz;
 	void *ring_ptr;
@@ -191,7 +249,8 @@ struct io_uring_zcrx_rq {
  * Library interface
  */
 
-_LOCAL_INLINE __u64 uring_ptr_to_u64(const void *ptr) LIBURING_NOEXCEPT
+_LOCAL_INLINE __u64 uring_ptr_to_u64(const void *LIBURING_UNSAFE_INDEXABLE ptr)
+	LIBURING_NOEXCEPT
 {
 	return (__u64) (unsigned long) ptr;
 }
@@ -214,9 +273,14 @@ void io_uring_free_probe(struct io_uring_probe *probe) LIBURING_NOEXCEPT;
 IOURINGINLINE int io_uring_opcode_supported(const struct io_uring_probe *p,
 					    int op) LIBURING_NOEXCEPT
 {
+	const struct io_uring_probe_op *ops;
+
 	if (op < 0 || op > p->last_op)
 		return 0;
-	return (p->ops[op].flags & IO_URING_OP_SUPPORTED) != 0;
+	/* the kernel filled in p->ops_len entries of p->ops[] */
+	ops = LIBURING_FORGE_BIDI(const struct io_uring_probe_op *, p->ops,
+				  p->ops_len * sizeof(*ops));
+	return (ops[op].flags & IO_URING_OP_SUPPORTED) != 0;
 }
 
 int io_uring_queue_init_mem(unsigned entries, struct io_uring *ring,
@@ -231,7 +295,8 @@ int io_uring_queue_mmap(int fd, struct io_uring_params *p,
 int io_uring_ring_dontfork(struct io_uring *ring) LIBURING_NOEXCEPT;
 void io_uring_queue_exit(struct io_uring *ring) LIBURING_NOEXCEPT;
 unsigned io_uring_peek_batch_cqe(struct io_uring *ring,
-	struct io_uring_cqe **cqes, unsigned count) LIBURING_NOEXCEPT;
+	struct io_uring_cqe **LIBURING_COUNTED_BY(count) cqes, unsigned count)
+	LIBURING_NOEXCEPT;
 int io_uring_wait_cqes(struct io_uring *ring, struct io_uring_cqe **cqe_ptr,
 		       unsigned wait_nr, struct __kernel_timespec *ts,
 		       sigset_t *sigmask) LIBURING_NOEXCEPT;
@@ -279,35 +344,43 @@ int io_uring_clone_buffers(struct io_uring *dst, struct io_uring *src)
 	LIBURING_NOEXCEPT;
 int __io_uring_clone_buffers(struct io_uring *dst, struct io_uring *src,
 			     unsigned int flags) LIBURING_NOEXCEPT;
-int io_uring_register_buffers(struct io_uring *ring, const struct iovec *iovecs,
+int io_uring_register_buffers(struct io_uring *ring,
+			      const struct iovec *LIBURING_COUNTED_BY(nr_iovecs) iovecs,
 			      unsigned nr_iovecs) LIBURING_NOEXCEPT;
 int io_uring_register_buffers_tags(struct io_uring *ring,
-				   const struct iovec *iovecs,
-				   const __u64 *tags, unsigned nr)
+				   const struct iovec *LIBURING_COUNTED_BY_OR_NULL(nr) iovecs,
+				   const __u64 *LIBURING_COUNTED_BY_OR_NULL(nr) tags,
+				   unsigned nr)
 	LIBURING_NOEXCEPT;
 int io_uring_register_buffers_sparse(struct io_uring *ring, unsigned nr)
 	LIBURING_NOEXCEPT;
 int io_uring_register_buffers_update_tag(struct io_uring *ring,
 					 unsigned off,
-					 const struct iovec *iovecs,
-					 const __u64 *tags, unsigned nr)
+					 const struct iovec *LIBURING_COUNTED_BY(nr) iovecs,
+					 const __u64 *LIBURING_COUNTED_BY_OR_NULL(nr) tags,
+					 unsigned nr)
 	LIBURING_NOEXCEPT;
 int io_uring_unregister_buffers(struct io_uring *ring) LIBURING_NOEXCEPT;
 
-int io_uring_register_files(struct io_uring *ring, const int *files,
+int io_uring_register_files(struct io_uring *ring,
+			    const int *LIBURING_COUNTED_BY(nr_files) files,
 			    unsigned nr_files) LIBURING_NOEXCEPT;
-int io_uring_register_files_tags(struct io_uring *ring, const int *files,
-				 const __u64 *tags, unsigned nr)
+int io_uring_register_files_tags(struct io_uring *ring,
+				 const int *LIBURING_COUNTED_BY_OR_NULL(nr) files,
+				 const __u64 *LIBURING_COUNTED_BY_OR_NULL(nr) tags,
+				 unsigned nr)
 	LIBURING_NOEXCEPT;
 int io_uring_register_files_sparse(struct io_uring *ring, unsigned nr)
 	LIBURING_NOEXCEPT;
 int io_uring_register_files_update_tag(struct io_uring *ring, unsigned off,
-				       const int *files, const __u64 *tags,
-				       unsigned nr_files) LIBURING_NOEXCEPT;
+			const int *LIBURING_COUNTED_BY(nr_files) files,
+			const __u64 *LIBURING_COUNTED_BY_OR_NULL(nr_files) tags,
+			unsigned nr_files) LIBURING_NOEXCEPT;
 
 int io_uring_unregister_files(struct io_uring *ring) LIBURING_NOEXCEPT;
 int io_uring_register_files_update(struct io_uring *ring, unsigned off,
-				   const int *files, unsigned nr_files)
+				   const int *LIBURING_COUNTED_BY(nr_files) files,
+				   unsigned nr_files)
 	LIBURING_NOEXCEPT;
 int io_uring_register_eventfd(struct io_uring *ring, int fd) LIBURING_NOEXCEPT;
 int io_uring_register_eventfd_async(struct io_uring *ring, int fd)
@@ -319,17 +392,19 @@ int io_uring_register_personality(struct io_uring *ring) LIBURING_NOEXCEPT;
 int io_uring_unregister_personality(struct io_uring *ring, int id)
 	LIBURING_NOEXCEPT;
 int io_uring_register_restrictions(struct io_uring *ring,
-				   struct io_uring_restriction *res,
-				   unsigned int nr_res) LIBURING_NOEXCEPT;
+		struct io_uring_restriction *LIBURING_COUNTED_BY(nr_res) res,
+		unsigned int nr_res) LIBURING_NOEXCEPT;
 int io_uring_enable_rings(struct io_uring *ring) LIBURING_NOEXCEPT;
 int __io_uring_sqring_wait(struct io_uring *ring) LIBURING_NOEXCEPT;
 #ifdef _GNU_SOURCE
 int io_uring_register_iowq_aff(struct io_uring *ring, size_t cpusz,
-				const cpu_set_t *mask) LIBURING_NOEXCEPT;
+				const cpu_set_t *LIBURING_SIZED_BY(cpusz) mask)
+	LIBURING_NOEXCEPT;
 #endif
 int io_uring_unregister_iowq_aff(struct io_uring *ring) LIBURING_NOEXCEPT;
 int io_uring_register_iowq_max_workers(struct io_uring *ring,
-				       unsigned int *values) LIBURING_NOEXCEPT;
+				unsigned int *LIBURING_COUNTED_BY(2) values)
+	LIBURING_NOEXCEPT;
 int io_uring_register_ring_fd(struct io_uring *ring) LIBURING_NOEXCEPT;
 int io_uring_unregister_ring_fd(struct io_uring *ring) LIBURING_NOEXCEPT;
 int io_uring_close_ring_fd(struct io_uring *ring) LIBURING_NOEXCEPT;
@@ -446,7 +521,7 @@ IOURINGINLINE unsigned io_uring_cqe_nr(const struct io_uring_cqe *cqe)
 }
 
 struct io_uring_cqe_iter {
-	struct io_uring_cqe *cqes;
+	struct io_uring_cqe *LIBURING_UNSAFE_INDEXABLE cqes;
 	unsigned mask;
 	unsigned shift;
 	unsigned head;
@@ -474,7 +549,8 @@ IOURINGINLINE bool io_uring_cqe_iter_next(struct io_uring_cqe_iter *iter,
 	if (iter->head == iter->tail)
 		return false;
 
-	*cqe = &iter->cqes[(iter->head++ & iter->mask) << iter->shift];
+	*cqe = LIBURING_FORGE_SINGLE(struct io_uring_cqe *,
+			&iter->cqes[(iter->head++ & iter->mask) << iter->shift]);
 	if ((*cqe)->flags & IORING_CQE_F_32)
 		iter->head++;
 	return true;
@@ -537,7 +613,7 @@ IOURINGINLINE void io_uring_sqe_set_data(struct io_uring_sqe *sqe, void *data)
 IOURINGINLINE void *io_uring_cqe_get_data(const struct io_uring_cqe *cqe)
 	LIBURING_NOEXCEPT
 {
-	return (void *) (uintptr_t) cqe->user_data;
+	return LIBURING_FORGE_SINGLE(void *, (uintptr_t) cqe->user_data);
 }
 
 /*
@@ -599,7 +675,8 @@ IOURINGINLINE void io_uring_initialize_sqe(struct io_uring_sqe *sqe)
 }
 
 IOURINGINLINE void io_uring_prep_rw(int op, struct io_uring_sqe *sqe, int fd,
-				    const void *addr, unsigned len,
+				    const void *LIBURING_UNSAFE_INDEXABLE addr,
+				    unsigned len,
 				    __u64 offset)
 	LIBURING_NOEXCEPT
 {
@@ -658,7 +735,7 @@ IOURINGINLINE void io_uring_prep_tee(struct io_uring_sqe *sqe,
 }
 
 IOURINGINLINE void io_uring_prep_readv(struct io_uring_sqe *sqe, int fd,
-				       const struct iovec *iovecs,
+				       const struct iovec *LIBURING_COUNTED_BY_OR_NULL(nr_vecs) iovecs,
 				       unsigned nr_vecs, __u64 offset)
 	LIBURING_NOEXCEPT
 {
@@ -666,7 +743,7 @@ IOURINGINLINE void io_uring_prep_readv(struct io_uring_sqe *sqe, int fd,
 }
 
 IOURINGINLINE void io_uring_prep_readv2(struct io_uring_sqe *sqe, int fd,
-				       const struct iovec *iovecs,
+				       const struct iovec *LIBURING_COUNTED_BY_OR_NULL(nr_vecs) iovecs,
 				       unsigned nr_vecs, __u64 offset,
 				       int flags)
 	LIBURING_NOEXCEPT
@@ -685,7 +762,7 @@ IOURINGINLINE void io_uring_prep_read_fixed(struct io_uring_sqe *sqe, int fd,
 }
 
 IOURINGINLINE void io_uring_prep_readv_fixed(struct io_uring_sqe *sqe, int fd,
-					     const struct iovec *iovecs,
+		const struct iovec *LIBURING_COUNTED_BY_OR_NULL(nr_vecs) iovecs,
 					     unsigned nr_vecs, __u64 offset,
 					     int flags, int buf_index)
 	LIBURING_NOEXCEPT
@@ -696,7 +773,7 @@ IOURINGINLINE void io_uring_prep_readv_fixed(struct io_uring_sqe *sqe, int fd,
 }
 
 IOURINGINLINE void io_uring_prep_writev(struct io_uring_sqe *sqe, int fd,
-					const struct iovec *iovecs,
+					const struct iovec *LIBURING_COUNTED_BY_OR_NULL(nr_vecs) iovecs,
 					unsigned nr_vecs, __u64 offset)
 	LIBURING_NOEXCEPT
 {
@@ -704,7 +781,7 @@ IOURINGINLINE void io_uring_prep_writev(struct io_uring_sqe *sqe, int fd,
 }
 
 IOURINGINLINE void io_uring_prep_writev2(struct io_uring_sqe *sqe, int fd,
-				       const struct iovec *iovecs,
+				       const struct iovec *LIBURING_COUNTED_BY_OR_NULL(nr_vecs) iovecs,
 				       unsigned nr_vecs, __u64 offset,
 				       int flags)
 	LIBURING_NOEXCEPT
@@ -723,7 +800,7 @@ IOURINGINLINE void io_uring_prep_write_fixed(struct io_uring_sqe *sqe, int fd,
 }
 
 IOURINGINLINE void io_uring_prep_writev_fixed(struct io_uring_sqe *sqe, int fd,
-				       const struct iovec *iovecs,
+		const struct iovec *LIBURING_COUNTED_BY_OR_NULL(nr_vecs) iovecs,
 				       unsigned nr_vecs, __u64 offset,
 				       int flags, int buf_index)
 	LIBURING_NOEXCEPT
@@ -965,7 +1042,8 @@ IOURINGINLINE void io_uring_prep_epoll_wait(struct io_uring_sqe *sqe, int fd,
 }
 
 IOURINGINLINE void io_uring_prep_files_update(struct io_uring_sqe *sqe,
-					      int *fds, unsigned nr_fds,
+					      int *LIBURING_COUNTED_BY(nr_fds) fds,
+					      unsigned nr_fds,
 					      int offset)
 	LIBURING_NOEXCEPT
 {
@@ -1036,7 +1114,8 @@ IOURINGINLINE void io_uring_prep_close_direct(struct io_uring_sqe *sqe,
 }
 
 IOURINGINLINE void io_uring_prep_read(struct io_uring_sqe *sqe, int fd,
-				      void *buf, unsigned nbytes, __u64 offset)
+				      void *LIBURING_SIZED_BY_OR_NULL(nbytes) buf,
+				      unsigned nbytes, __u64 offset)
 	LIBURING_NOEXCEPT
 {
 	io_uring_prep_rw(IORING_OP_READ, sqe, fd, buf, nbytes, offset);
@@ -1054,7 +1133,8 @@ IOURINGINLINE void io_uring_prep_read_multishot(struct io_uring_sqe *sqe,
 }
 
 IOURINGINLINE void io_uring_prep_write(struct io_uring_sqe *sqe, int fd,
-				       const void *buf, unsigned nbytes,
+				       const void *LIBURING_SIZED_BY_OR_NULL(nbytes) buf,
+				       unsigned nbytes,
 				       __u64 offset)
 	LIBURING_NOEXCEPT
 {
@@ -1106,7 +1186,8 @@ IOURINGINLINE void io_uring_prep_madvise64(struct io_uring_sqe *sqe, void *addr,
 }
 
 IOURINGINLINE void io_uring_prep_send(struct io_uring_sqe *sqe, int sockfd,
-				      const void *buf, size_t len, int flags)
+				      const void *LIBURING_SIZED_BY_OR_NULL(len) buf,
+				      size_t len, int flags)
 	LIBURING_NOEXCEPT
 {
 	io_uring_prep_rw(IORING_OP_SEND, sqe, sockfd, buf, (__u32) len, 0);
@@ -1131,7 +1212,8 @@ IOURINGINLINE void io_uring_prep_send_set_addr(struct io_uring_sqe *sqe,
 }
 
 IOURINGINLINE void io_uring_prep_sendto(struct io_uring_sqe *sqe, int sockfd,
-					const void *buf, size_t len, int flags,
+					const void *LIBURING_SIZED_BY_OR_NULL(len) buf,
+					size_t len, int flags,
 					const struct sockaddr *addr,
 					socklen_t addrlen)
 	LIBURING_NOEXCEPT
@@ -1184,7 +1266,8 @@ IOURINGINLINE void io_uring_prep_sendmsg_zc_fixed(struct io_uring_sqe *sqe,
 }
 
 IOURINGINLINE void io_uring_prep_recv(struct io_uring_sqe *sqe, int sockfd,
-				      void *buf, size_t len, int flags)
+				      void *LIBURING_SIZED_BY_OR_NULL(len) buf,
+				      size_t len, int flags)
 	LIBURING_NOEXCEPT
 {
 	io_uring_prep_rw(IORING_OP_RECV, sqe, sockfd, buf, (__u32) len, 0);
@@ -1192,8 +1275,8 @@ IOURINGINLINE void io_uring_prep_recv(struct io_uring_sqe *sqe, int sockfd,
 }
 
 IOURINGINLINE void io_uring_prep_recv_multishot(struct io_uring_sqe *sqe,
-						int sockfd, void *buf,
-						size_t len, int flags)
+				int sockfd, void *LIBURING_SIZED_BY_OR_NULL(len) buf,
+				size_t len, int flags)
 	LIBURING_NOEXCEPT
 {
 	io_uring_prep_recv(sqe, sockfd, buf, len, flags);
@@ -1219,10 +1302,11 @@ io_uring_recvmsg_validate(void *buf, int buf_len, struct msghdr *msgh)
 	return (struct io_uring_recvmsg_out *)buf;
 }
 
-IOURINGINLINE void *io_uring_recvmsg_name(struct io_uring_recvmsg_out *o)
+IOURINGINLINE void *
+io_uring_recvmsg_name(struct io_uring_recvmsg_out *LIBURING_UNSAFE_INDEXABLE o)
 	LIBURING_NOEXCEPT
 {
-	return (void *) &o[1];
+	return LIBURING_FORGE_SINGLE(void *, &o[1]);
 }
 
 IOURINGINLINE struct cmsghdr *
@@ -1230,41 +1314,48 @@ io_uring_recvmsg_cmsg_firsthdr(struct io_uring_recvmsg_out *o,
 			       struct msghdr *msgh)
 	LIBURING_NOEXCEPT
 {
+	unsigned char *LIBURING_UNSAFE_INDEXABLE name;
+
 	if (o->controllen < sizeof(struct cmsghdr))
 		return NULL;
 
-	return (struct cmsghdr *)((unsigned char *) io_uring_recvmsg_name(o) +
-			msgh->msg_namelen);
+	name = (unsigned char *) io_uring_recvmsg_name(o);
+	return LIBURING_FORGE_SINGLE(struct cmsghdr *,
+				     name + msgh->msg_namelen);
 }
 
 IOURINGINLINE struct cmsghdr *
 io_uring_recvmsg_cmsg_nexthdr(struct io_uring_recvmsg_out *o, struct msghdr *msgh,
-			      struct cmsghdr *cmsg)
+			      struct cmsghdr *LIBURING_UNSAFE_INDEXABLE cmsg)
 	LIBURING_NOEXCEPT
 {
-	unsigned char *end;
+	unsigned char *LIBURING_UNSAFE_INDEXABLE end;
+	unsigned char *LIBURING_UNSAFE_INDEXABLE first;
 
 	if (cmsg->cmsg_len < sizeof(struct cmsghdr))
 		return NULL;
-	end = (unsigned char *) io_uring_recvmsg_cmsg_firsthdr(o, msgh) +
-		o->controllen;
+	first = (unsigned char *) io_uring_recvmsg_cmsg_firsthdr(o, msgh);
+	end = first + o->controllen;
 	cmsg = (struct cmsghdr *)((unsigned char *) cmsg +
 			CMSG_ALIGN(cmsg->cmsg_len));
 
-	if ((unsigned char *) (cmsg + 1) > end)
+	if ((unsigned char *) cmsg + sizeof(struct cmsghdr) > end)
 		return NULL;
 	if (((unsigned char *) cmsg) + CMSG_ALIGN(cmsg->cmsg_len) > end)
 		return NULL;
 
-	return cmsg;
+	return LIBURING_FORGE_SINGLE(struct cmsghdr *, cmsg);
 }
 
 IOURINGINLINE void *io_uring_recvmsg_payload(struct io_uring_recvmsg_out *o,
 					     struct msghdr *msgh)
 	LIBURING_NOEXCEPT
 {
-	return (void *)((unsigned char *)io_uring_recvmsg_name(o) +
-			msgh->msg_namelen + msgh->msg_controllen);
+	unsigned char *LIBURING_UNSAFE_INDEXABLE name;
+
+	name = (unsigned char *) io_uring_recvmsg_name(o);
+	return LIBURING_FORGE_SINGLE(void *, name + msgh->msg_namelen +
+				     msgh->msg_controllen);
 }
 
 IOURINGINLINE unsigned int
@@ -1908,7 +1999,8 @@ IOURINGINLINE int __io_uring_peek_cqe(struct io_uring *ring,
 		if (!available)
 			break;
 
-		cqe = &ring->cq.cqes[(head & mask) << shift];
+		cqe = LIBURING_FORGE_SINGLE(struct io_uring_cqe *,
+				&ring->cq.cqes[(head & mask) << shift]);
 		if (!io_uring_skip_cqe(ring, cqe, &err)) {
 			/*
 			 * If an error was set, the CQE was an internal
@@ -1985,7 +2077,8 @@ IOURINGINLINE struct io_uring_sqe *_io_uring_get_sqe(struct io_uring *ring)
 	if (tail - head >= sq->ring_entries)
 		return NULL;
 
-	sqe = &sq->sqes[(tail & sq->ring_mask) << io_uring_sqe_shift(ring)];
+	sqe = LIBURING_FORGE_SINGLE(struct io_uring_sqe *,
+			&sq->sqes[(tail & sq->ring_mask) << io_uring_sqe_shift(ring)]);
 	sq->sqe_tail = tail + 1;
 	io_uring_initialize_sqe(sqe);
 	return sqe;
@@ -2140,7 +2233,8 @@ IOURINGINLINE struct io_uring_sqe *io_uring_get_sqe128(struct io_uring *ring)
 		return NULL;
 	}
 
-	sqe = &sq->sqes[tail & sq->ring_mask];
+	sqe = LIBURING_FORGE_SINGLE(struct io_uring_sqe *,
+			&sq->sqes[tail & sq->ring_mask]);
 	sq->sqe_tail = tail + 2;
 	io_uring_initialize_sqe(sqe);
 	return sqe;
