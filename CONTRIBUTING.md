@@ -149,6 +149,18 @@ into the merge commit, then it will go into the merge commit message.
 This means that you don't need to continually rebase your changes on top
 of the master branch.
 
+AI assisted contributions
+=========================
+
+If an AI tool (LLM based coding assistant or agent) was used to find an
+issue or to write any part of a change, the rules in AGENTS.md apply.
+In short: you must understand and be able to defend the change yourself,
+it must fix something a real application runs into (liburing does not
+defend against a hostile kernel or a broken caller), it must be tested
+as described below, the Signed-off-by must be your own, and the tool use
+should be disclosed with an Assisted-by tag. Pull requests and reports
+that are unreviewed tool output will be closed.
+
 Testing changes
 ===============
 
