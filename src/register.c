@@ -132,7 +132,13 @@ static int increase_rlimit_nofile(unsigned nr)
 		return ret;
 
 	if (rlim.rlim_cur < nr) {
+		/*
+		 * Clamp to the hard limit so setrlimit(2) doesn't fail
+		 * with EINVAL and leave the registration failing with -EMFILE.
+		 */
 		rlim.rlim_cur += nr;
+		if (rlim.rlim_cur > rlim.rlim_max)
+			rlim.rlim_cur = rlim.rlim_max;
 		__sys_setrlimit(RLIMIT_NOFILE, &rlim);
 	}
 
