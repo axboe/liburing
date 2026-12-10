@@ -74,6 +74,7 @@ test_srcs := \
 	b19062a56726.c \
 	b5837bd5311d.c \
 	bind-listen.c \
+	bpf-ops-link.c \
 	buf-ring.c \
 	buf-ring-nommap.c \
 	buf-ring-mshot.c \
