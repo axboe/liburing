@@ -40,6 +40,13 @@
 #define BTF_KIND_ENUM64 19
 #endif
 
+/*
+ * Local copies of the 6.4+ uapi values, so the test builds against older
+ * kernel headers. BPF_STRUCT_OPS is an enum bpf_attach_type value.
+ */
+#define T_BPF_F_LINK		(1U << 13)
+#define T_BPF_STRUCT_OPS	44
+
 static int sys_bpf(int cmd, union bpf_attr *attr)
 {
 	return syscall(__NR_bpf, cmd, attr, sizeof(*attr));
@@ -104,7 +111,7 @@ static size_t btf_type_bytes(const struct btf_type *t)
 	case BTF_KIND_FUNC_PROTO:	return sizeof(*t) + vlen * sizeof(struct btf_param);
 	case BTF_KIND_VAR:		return sizeof(*t) + sizeof(struct btf_var);
 	case BTF_KIND_DATASEC:		return sizeof(*t) + vlen * sizeof(struct btf_var_secinfo);
-	case BTF_KIND_DECL_TAG:		return sizeof(*t) + sizeof(struct btf_decl_tag);
+	case BTF_KIND_DECL_TAG:		return sizeof(*t) + 4;
 	case BTF_KIND_ENUM64:		return sizeof(*t) + vlen * 12;
 	default:			return sizeof(*t);
 	}
@@ -239,7 +246,7 @@ static int create_struct_ops_map(uint32_t value_type_id, uint32_t value_size,
 	a.key_size = 4;
 	a.value_size = value_size;
 	a.max_entries = 1;
-	a.map_flags = BPF_F_LINK;
+	a.map_flags = T_BPF_F_LINK;
 	a.btf_fd = btf_fd;
 	a.btf_vmlinux_value_type_id = value_type_id;
 	return sys_bpf(BPF_MAP_CREATE, &a);
@@ -274,8 +281,9 @@ static int create_struct_ops_link(int map_fd)
 	union bpf_attr a;
 
 	memset(&a, 0, sizeof(a));
-	a.link_create.map_fd = map_fd;
-	a.link_create.attach_type = BPF_STRUCT_OPS;
+	/* map_fd shares a union with prog_fd, but only in 6.4+ headers */
+	a.link_create.prog_fd = map_fd;
+	a.link_create.attach_type = T_BPF_STRUCT_OPS;
 	return sys_bpf(BPF_LINK_CREATE, &a);
 }
 
