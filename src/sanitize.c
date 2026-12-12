@@ -148,6 +148,15 @@ void liburing_sanitize_ring(struct io_uring *ring)
 		sqe = &sq->sqes[(head & sq->ring_mask) << shift];
 		if (sqe->opcode < IORING_OP_LAST)
 			sanitize_handlers[sqe->opcode](sqe);
+		/*
+		 * On an SQE_MIXED ring, a 128b SQE takes two entries and the
+		 * second one is payload, not a new SQE.
+		 */
+		if ((ring->flags & IORING_SETUP_SQE_MIXED) &&
+		    (sqe->opcode == IORING_OP_NOP128 ||
+		     sqe->opcode == IORING_OP_URING_CMD128) &&
+		    head + 1 != sq->sqe_tail)
+			head++;
 		head++;
 	}
 }
