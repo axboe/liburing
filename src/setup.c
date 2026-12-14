@@ -201,6 +201,7 @@ __cold int io_uring_queue_mmap(int fd, struct io_uring_params *p,
 	int ret;
 
 	memset(ring, 0, sizeof(*ring));
+	ring->ring_fd = ring->enter_ring_fd = -1;
 	ret = io_uring_mmap(fd, p, &ring->sq, &ring->cq);
 	if (!ret) {
 		io_uring_init_sq_array(p, &ring->sq);
@@ -425,6 +426,7 @@ int __io_uring_queue_init_params(unsigned entries, struct io_uring *ring,
 	int fd, ret = 0;
 
 	memset(ring, 0, sizeof(*ring));
+	ring->ring_fd = ring->enter_ring_fd = -1;
 
 	/*
 	 * The kernel does this check already, but checking it here allows us
@@ -557,8 +559,11 @@ __cold void io_uring_queue_exit(struct io_uring *ring)
 	 */
 	if (ring->int_flags & INT_FLAG_REG_RING)
 		io_uring_unregister_ring_fd(ring);
-	if (ring->ring_fd != -1)
+	if (ring->ring_fd != -1) {
 		__sys_close(ring->ring_fd);
+		ring->ring_fd = -1;
+	}
+	ring->enter_ring_fd = -1;
 }
 
 __cold struct io_uring_probe *io_uring_get_probe_ring(struct io_uring *ring)

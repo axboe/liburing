@@ -215,6 +215,7 @@ test_srcs := \
 	pollfree.c \
 	probe.c \
 	queue-mmap.c \
+	queue-exit-fail.c \
 	read-before-exit.c \
 	read-inc-buf-more.c \
 	read-inc-file.c \
