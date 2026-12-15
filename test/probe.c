@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
+#include <sys/mman.h>
 
 #include "helpers.h"
 #include "liburing.h"
@@ -102,6 +103,67 @@ err:
 	return 1;
 }
 
+/*
+ * A probe filled in with a smaller 'nr' than the number of opcodes the kernel
+ * knows about only has that many entries, and that is all the caller needs to
+ * allocate - but last_op still reports the kernel's highest opcode. Put such a
+ * probe right up against an unmapped page, so that looking at an entry beyond
+ * ops_len faults rather than quietly reading whatever follows it.
+ */
+static int test_probe_short(struct io_uring *ring)
+{
+	struct io_uring_probe *p;
+	size_t page_size, len;
+	int nr = IORING_OP_NOP + 1;
+	char *map;
+	int op, ret;
+
+	page_size = sysconf(_SC_PAGESIZE);
+	len = sizeof(*p) + nr * sizeof(struct io_uring_probe_op);
+
+	map = mmap(NULL, 2 * page_size, PROT_READ | PROT_WRITE,
+		   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (map == MAP_FAILED) {
+		perror("mmap");
+		return 1;
+	}
+	if (mprotect(map + page_size, page_size, PROT_NONE)) {
+		perror("mprotect");
+		munmap(map, 2 * page_size);
+		return 1;
+	}
+
+	p = (struct io_uring_probe *) (map + page_size - len);
+	memset(p, 0, len);
+
+	ret = io_uring_register_probe(ring, p, nr);
+	if (ret) {
+		fprintf(stderr, "Probe returned %d\n", ret);
+		goto err;
+	}
+	if (p->ops_len != nr) {
+		fprintf(stderr, "Got ops_len=%u, wanted %d\n", p->ops_len, nr);
+		goto err;
+	}
+	if (!io_uring_opcode_supported(p, IORING_OP_NOP)) {
+		fprintf(stderr, "NOP not supported!?\n");
+		goto err;
+	}
+	for (op = nr; op <= p->last_op; op++) {
+		if (io_uring_opcode_supported(p, op)) {
+			fprintf(stderr, "Op %d past ops_len reported supported\n",
+				op);
+			goto err;
+		}
+	}
+
+	munmap(map, 2 * page_size);
+	return 0;
+err:
+	munmap(map, 2 * page_size);
+	return 1;
+}
+
 int main(int argc, char *argv[])
 {
 	struct io_uring ring;
@@ -127,6 +189,12 @@ int main(int argc, char *argv[])
 	ret = test_probe_helper(&ring);
 	if (ret) {
 		fprintf(stderr, "test_probe failed\n");
+		return ret;
+	}
+
+	ret = test_probe_short(&ring);
+	if (ret) {
+		fprintf(stderr, "test_probe_short failed\n");
 		return ret;
 	}
 
