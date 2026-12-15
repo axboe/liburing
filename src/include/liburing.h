@@ -214,7 +214,12 @@ void io_uring_free_probe(struct io_uring_probe *probe) LIBURING_NOEXCEPT;
 IOURINGINLINE int io_uring_opcode_supported(const struct io_uring_probe *p,
 					    int op) LIBURING_NOEXCEPT
 {
-	if (op < 0 || op > p->last_op)
+	/*
+	 * 'last_op' is the highest opcode the kernel knows about, which may
+	 * be higher than the number of entries it filled in. 'ops_len' is
+	 * what describes the array.
+	 */
+	if (op < 0 || op >= p->ops_len)
 		return 0;
 	return (p->ops[op].flags & IO_URING_OP_SUPPORTED) != 0;
 }
