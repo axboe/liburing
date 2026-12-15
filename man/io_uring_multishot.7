@@ -157,10 +157,60 @@ the event (e.g., read all available data) before the next poll
 completion, or spurious wakeups may occur.
 .SS Multishot waitid
 .BR io_uring_prep_waitid (3)
-can operate in multishot mode by setting
-.B IORING_ACCEPT_MULTISHOT
-in the flags. This allows waiting for multiple child process state
-changes with a single SQE.
+operates in multishot mode when
+.B IORING_WAITID_MULTISHOT
+is set in
+.I flags
+(available since kernel 7.5). A single SQE stays armed and posts a CQE for each
+child state change. Set
+.I infop
+to
+.B NULL
+and do not pass
+.BR WNOWAIT .
+.PP
+Choose one of two ways to receive child state:
+.IP \(bu 2
+Set
+.B IORING_WAITID_CQE32
+on a ring created with
+.B IORING_SETUP_CQE32
+or
+.BR IORING_SETUP_CQE_MIXED .
+The kernel writes a
+.I struct io_uring_waitid_info
+into
+.IR cqe->big_cqe .
+.IP \(bu 2
+Set
+.B IOSQE_BUFFER_SELECT
+and
+.I sqe->buf_group
+to write
+.I siginfo_t
+into a provided buffer. Add
+.B IORING_WAITID_RUSAGE
+to append
+.I struct rusage
+after
+.IR siginfo_t .
+.PP
+.in +4n
+.EX
+struct io_uring_sqe *sqe = io_uring_get_sqe(ring);
+io_uring_prep_waitid(sqe, P_ALL, 0, NULL, WEXITED,
+                     IORING_WAITID_MULTISHOT | IORING_WAITID_CQE32);
+.EE
+.in
+.PP
+For each child event,
+.I cqe->res
+contains the byte length of the state data. The request ends on error,
+including
+.B -ECHILD
+when no matching children remain and
+.B -ENOBUFS
+when no provided buffer is available.
 .SS Handling multishot completions
 Applications must check for
 .B IORING_CQE_F_MORE
@@ -243,4 +293,5 @@ set, indicating termination.
 .BR io_uring_prep_read_multishot (3),
 .BR io_uring_prep_poll_add (3),
 .BR io_uring_prep_poll_multishot (3),
+.BR io_uring_prep_waitid (3),
 .BR io_uring_prep_cancel (3)

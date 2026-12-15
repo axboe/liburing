@@ -34,10 +34,93 @@ return, it fills
 .I infop
 with information of the child process, if any.
 .I flags
-is io_uring specific modifier flags. They are currently unused, and hence
+sets io_uring modifier flags. Pass
 .B 0
-should be passed.
-
+for a standard single-shot request, or a bitwise OR of the following flags
+(available since kernel 7.5):
+.TP
+.B IORING_WAITID_MULTISHOT
+Keep the request armed and post a CQE for each child state change. The kernel
+sets
+.B IORING_CQE_F_MORE
+in
+.I cqe->flags
+while the request stays armed.
+.I cqe->res
+contains the size of the child state data. The request ends on error, including
+.B -ECHILD
+when no matching children remain and
+.B -ENOBUFS
+when no provided buffer is available.
+.I infop
+must be
+.BR NULL ,
+and
+.B WNOWAIT
+is not allowed. You must combine this flag with either
+.B IORING_WAITID_CQE32
+or
+.B IOSQE_BUFFER_SELECT
+in
+.IR sqe->flags .
+With
+.BR IOSQE_BUFFER_SELECT ,
+the kernel writes a
+.I siginfo_t
+into a provided buffer from
+.IR sqe->buf_group .
+.TP
+.B IORING_WAITID_CQE32
+Write child state into
+.I cqe->big_cqe
+as a
+.IR "struct io_uring_waitid_info" :
+.PP
+.in +11n
+.EX
+struct io_uring_waitid_info {
+    __u32 pid;
+    __u32 uid;
+    __s32 status;
+    __s32 code;
+};
+.EE
+.in
+.RS
+.PP
+Requires a ring created with
+.B IORING_SETUP_CQE32
+or
+.BR IORING_SETUP_CQE_MIXED .
+.I infop
+must be
+.BR NULL .
+Not allowed with
+.B IOSQE_BUFFER_SELECT
+or
+.BR IORING_WAITID_RUSAGE .
+Works in both single-shot and multishot mode. In single-shot mode with
+.BR WNOHANG ,
+.I pid
+is
+.B 0
+if no child is ready.
+.RE
+.TP
+.B IORING_WAITID_RUSAGE
+Also return a
+.I struct rusage
+for the child. In single-shot mode, set
+.I sqe->addr
+to the
+.I struct rusage
+pointer. In multishot mode, the kernel writes
+.I struct rusage
+right after
+.I siginfo_t
+in the provided buffer. Not allowed with
+.BR IORING_WAITID_CQE32 .
+.PP
 This function prepares an async
 .BR waitid (2)
 request. See that man page for details.
@@ -64,4 +147,5 @@ field.
 .SH SEE ALSO
 .BR io_uring_get_sqe (3),
 .BR io_uring_submit (3),
+.BR io_uring_multishot (7),
 .BR waitid (2)

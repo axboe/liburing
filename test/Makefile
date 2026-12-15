@@ -314,6 +314,7 @@ test_srcs := \
 	vec-regbuf.c \
 	version.c \
 	waitid.c \
+	waitid-mshot.c \
 	wait-timeout.c \
 	wakeup-hang.c \
 	wq-aff.c \
