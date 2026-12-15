@@ -1428,9 +1428,46 @@ must contain the 'pid' (or id) being waited for.
 .I file_index
 is the 'options' being set (the child state changes to wait for).
 .I addr2
-is a pointer to siginfo_t, if any, being filled in. See also
+is a pointer to siginfo_t, if any, being filled in.
+.I waitid_flags
+accepts modifier flags (available since 7.5):
+.B IORING_WAITID_MULTISHOT
+keeps the request armed and posts a CQE for each child state change, with
+.B IORING_CQE_F_MORE
+set while armed; it requires
+.I addr2
+to be 0, forbids
+.BR WNOWAIT ,
+and requires either
+.B IORING_WAITID_CQE32
+or
+.B IOSQE_BUFFER_SELECT
+(which writes
+.I siginfo_t
+into a provided buffer).
+.B IORING_WAITID_CQE32
+writes child state into
+.I cqe->big_cqe
+as a
+.I struct io_uring_waitid_info
+on rings with
+.B IORING_SETUP_CQE32
+or
+.BR IORING_SETUP_CQE_MIXED .
+.B IORING_WAITID_RUSAGE
+also returns
+.I struct rusage
+at
+.I addr
+(single-shot) or after
+.I siginfo_t
+in the provided buffer (multishot), and cannot be used with
+.BR IORING_WAITID_CQE32 .
+See also
 .BR waitid (2)
-for the general description of the related system call. Available since 6.5.
+and
+.BR io_uring_prep_waitid (3).
+Available since 6.5.
 
 .TP
 .B IORING_OP_SETXATTR
