@@ -286,4 +286,5 @@ LIBURING_2.16 {
 		io_uring_cqe_shift;
 		io_uring_cqe_shift_from_flags;
 		io_uring_load_sq_head;
+		io_uring_prep_copy_file_range;
 } LIBURING_2.15;
