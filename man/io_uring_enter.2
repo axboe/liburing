@@ -1767,6 +1767,39 @@ for general usage details.
 
 Available since 6.19.
 
+.TP
+.B IORING_OP_COPY_FILE_RANGE
+Issue the equivalent of a
+.BR copy_file_range (2)
+system call.
+.I splice_fd_in
+is the file descriptor to copy from,
+.I splice_off_in
+is the offset to copy from,
+.I fd
+is the file descriptor to copy to, and
+.I off
+is the offset to copy to. Both offsets must be explicit and non-negative;
+the file positions of the descriptors are neither read nor modified.
+.I len
+contains the number of bytes to copy (clamped internally to
+.B MAX_RW_COUNT
+per request).
+.I splice_flags
+may be 0 or
+.B SPLICE_F_FD_IN_FIXED
+to indicate that
+.I splice_fd_in
+is an index into the registered file table. Use
+.B IOSQE_FIXED_FILE
+in the SQE flags for a registered
+.IR fd .
+See also
+.BR copy_file_range (2)
+and
+.BR io_uring_prep_copy_file_range (3).
+Available since 7.5.
+
 .PP
 The
 .I flags
