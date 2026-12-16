@@ -90,6 +90,7 @@ test_srcs := \
 	connect.c \
 	connect-backlog.c \
 	connect-rep.c \
+	copy-file-range.c \
 	coredump.c \
 	cmd-discard.c \
 	cmd-zone-reset-all.c \
