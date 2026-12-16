@@ -12,6 +12,9 @@ struct io_ring_ctx {};
 
 struct iou_loop_params {
 	__u32 cq_wait_idx;
+	__u32 flags;
+	__u64 timeout_ns;
+	__s32 wait_res;
 };
 
 enum {
