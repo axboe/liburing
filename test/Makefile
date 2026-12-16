@@ -326,6 +326,7 @@ test_srcs := \
 asan_test_srcs := \
 	xfail_prep_link_timeout_out_of_scope.c \
 	xfail_register_buffers_out_of_scope.c \
+	xfail_submit_wait_out_of_scope.c \
 	# EOL
 
 all_targets :=

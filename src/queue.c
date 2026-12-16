@@ -250,6 +250,15 @@ static unsigned __io_uring_flush_sq(struct io_uring *ring)
 	unsigned tail = sq->sqe_tail;
 
 	/*
+	 * Every SQE that the kernel gets to see is published from here, no
+	 * matter which submit helper the application used. Check the user
+	 * pointers of the new SQEs before the tail is advanced, so that the
+	 * helpers that submit implicitly, like io_uring_submit_and_wait_timeout()
+	 * and io_uring_submit_and_wait_reg(), are covered as well.
+	 */
+	liburing_sanitize_ring(ring);
+
+	/*
 	 * With IORING_SETUP_SQ_REWIND, the kernel ignores the SQ head / tail
 	 * and submits entries from the beginning of the queue. Continue using
 	 * the indices as before but reset the tail on submission. With the
@@ -509,7 +518,6 @@ static int __io_uring_submit(struct io_uring *ring, unsigned submitted,
 
 static int __io_uring_submit_and_wait(struct io_uring *ring, unsigned wait_nr)
 {
-	liburing_sanitize_ring(ring);
 	return __io_uring_submit(ring, __io_uring_flush_sq(ring), wait_nr, false);
 }
 
@@ -535,7 +543,6 @@ int io_uring_submit_and_wait(struct io_uring *ring, unsigned wait_nr)
 
 int io_uring_submit_and_get_events(struct io_uring *ring)
 {
-	liburing_sanitize_ring(ring);
 	return __io_uring_submit(ring, __io_uring_flush_sq(ring), 0, true);
 }
 
