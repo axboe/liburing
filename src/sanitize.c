@@ -121,8 +121,9 @@ static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_PIPE] = sanitize_sqe_addr,
 	[IORING_OP_NOP128] = sanitize_sqe_nop,
 	[IORING_OP_URING_CMD128] = sanitize_sqe_optval,
+	[IORING_OP_COPY_FILE_RANGE] = sanitize_sqe_nop,
 };
-_Static_assert(IORING_OP_URING_CMD128 + 1 == IORING_OP_LAST,
+_Static_assert(IORING_OP_COPY_FILE_RANGE + 1 == IORING_OP_LAST,
 	       "Need an implementation for all IORING_OP_* codes");
 
 /*
