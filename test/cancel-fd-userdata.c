@@ -106,7 +106,8 @@ static int test_cancel_fd_userdata(struct io_uring *ring, int *fd, int fixed)
 
 	/*
 	 * Get the cancel CQE first. If the kernel doesn't support these
-	 * cancel flags, it will return -EINVAL and we skip the test.
+	 * cancel flags, it will return -EINVAL, or -ENOENT if it does not
+	 * match on user_data, and we skip the test.
 	 */
 	ret = io_uring_wait_cqe(ring, &cqe);
 	if (ret) {
@@ -120,7 +121,7 @@ static int test_cancel_fd_userdata(struct io_uring *ring, int *fd, int fixed)
 	 * completion first, consume it and get the cancel result next.
 	 */
 	if (cqe->user_data == 100) {
-		if (cqe->res == -EINVAL) {
+		if (cqe->res == -EINVAL || cqe->res == -ENOENT) {
 			io_uring_cqe_seen(ring, cqe);
 			cancel_all(ring, __fd, fixed, 4);
 			if (fixed)
@@ -163,6 +164,14 @@ static int test_cancel_fd_userdata(struct io_uring *ring, int *fd, int fixed)
 		if (ret) {
 			fprintf(stderr, "wait: %d\n", ret);
 			return T_EXIT_FAIL;
+		}
+		if (cqe->user_data == 100 &&
+		    (cqe->res == -EINVAL || cqe->res == -ENOENT)) {
+			io_uring_cqe_seen(ring, cqe);
+			cancel_all(ring, __fd, fixed, 3);
+			if (fixed)
+				io_uring_unregister_files(ring);
+			return T_EXIT_SKIP;
 		}
 		if (cqe->user_data != 100 || cqe->res < 0) {
 			fprintf(stderr, "cancel ud=%lu res=%d\n",
