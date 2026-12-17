@@ -352,6 +352,9 @@ int io_uring_register_buf_ring(struct io_uring *ring,
 			       struct io_uring_buf_reg *reg,
 			       unsigned int flags)
 {
+	if (flags > UINT16_MAX)
+		return -EINVAL;
+
 	liburing_sanitize_region(reg, sizeof(*reg));
 
 	reg->flags |= flags;
@@ -360,8 +363,12 @@ int io_uring_register_buf_ring(struct io_uring *ring,
 
 int io_uring_unregister_buf_ring(struct io_uring *ring, int bgid)
 {
-	struct io_uring_buf_reg reg = { .bgid = bgid };
+	struct io_uring_buf_reg reg;
 
+	if (bgid < 0 || bgid > UINT16_MAX)
+		return -EINVAL;
+
+	reg = (struct io_uring_buf_reg) { .bgid = bgid };
 	return do_register(ring, IORING_UNREGISTER_PBUF_RING, &reg, 1);
 }
 

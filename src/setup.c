@@ -796,12 +796,19 @@ struct io_uring_buf_ring *io_uring_setup_buf_ring(struct io_uring *ring,
 						  int bgid, unsigned int flags,
 						  int *err)
 {
-	struct io_uring_buf_reg reg = {
+	struct io_uring_buf_reg reg;
+	struct io_uring_buf_ring *br;
+
+	if (bgid < 0 || bgid > UINT16_MAX || flags > UINT16_MAX) {
+		*err = -EINVAL;
+		return NULL;
+	}
+
+	reg = (struct io_uring_buf_reg) {
 		.ring_entries = nentries,
 		.bgid = bgid,
 		.flags = flags,
 	};
-	struct io_uring_buf_ring *br;
 
 	br = br_setup(ring, &reg, err);
 	if (br)

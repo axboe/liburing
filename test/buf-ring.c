@@ -4,6 +4,7 @@
  *
  */
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <stdlib.h>
@@ -181,6 +182,101 @@ static int test_reg_unreg(int bgid)
 
 	io_uring_queue_exit(&ring);
 	return 0;
+}
+
+static int test_bad_args(void)
+{
+	struct io_uring ring;
+	struct io_uring_buf_ring *br0, *br_max, *br;
+	struct io_uring_buf_reg reg = { };
+	int bad_bgids[] = { -1, INT_MIN, 65536, INT_MAX };
+	unsigned int bad_flags[] = { 1U << 16, UINT_MAX };
+	int ret, err;
+	size_t i;
+
+	ret = t_create_ring(1, &ring, 0);
+	if (ret == T_SETUP_SKIP)
+		return 0;
+	else if (ret != T_SETUP_OK)
+		return 1;
+
+	/* Valid boundary bgids must continue to work */
+	br0 = io_uring_setup_buf_ring(&ring, 32, 0, 0, &err);
+	if (!br0) {
+		fprintf(stderr, "setup bgid 0 failed: %d\n", err);
+		goto err_exit;
+	}
+	br_max = io_uring_setup_buf_ring(&ring, 32, UINT16_MAX, 0, &err);
+	if (!br_max) {
+		fprintf(stderr, "setup bgid %u failed: %d\n", UINT16_MAX, err);
+		io_uring_free_buf_ring(&ring, br0, 32, 0);
+		goto err_exit;
+	}
+
+	/* Out-of-range bgids must fail with -EINVAL without aliasing active groups */
+	for (i = 0; i < sizeof(bad_bgids) / sizeof(bad_bgids[0]); i++) {
+		br = io_uring_setup_buf_ring(&ring, 32, bad_bgids[i], 0, &err);
+		if (br || err != -EINVAL) {
+			fprintf(stderr, "setup bad bgid %d: br=%p err=%d\n",
+				bad_bgids[i], (void *) br, err);
+			goto err_free;
+		}
+		ret = io_uring_unregister_buf_ring(&ring, bad_bgids[i]);
+		if (ret != -EINVAL) {
+			fprintf(stderr, "unregister bad bgid %d: ret=%d\n",
+				bad_bgids[i], ret);
+			goto err_free;
+		}
+		ret = io_uring_free_buf_ring(&ring, br0, 32, bad_bgids[i]);
+		if (ret != -EINVAL) {
+			fprintf(stderr, "free bad bgid %d: ret=%d\n",
+				bad_bgids[i], ret);
+			goto err_free;
+		}
+	}
+
+	/* High flag bits must fail with -EINVAL without being truncated */
+	reg.ring_addr = (unsigned long) (uintptr_t) br0;
+	reg.ring_entries = 32;
+	reg.bgid = 2;
+	reg.flags = 0;
+	for (i = 0; i < sizeof(bad_flags) / sizeof(bad_flags[0]); i++) {
+		br = io_uring_setup_buf_ring(&ring, 32, 2, bad_flags[i], &err);
+		if (br || err != -EINVAL) {
+			fprintf(stderr, "setup bad flags %#x: br=%p err=%d\n",
+				bad_flags[i], (void *) br, err);
+			goto err_free;
+		}
+		ret = io_uring_register_buf_ring(&ring, &reg, bad_flags[i]);
+		if (ret != -EINVAL || reg.flags != 0) {
+			fprintf(stderr, "register bad flags %#x: ret=%d reg.flags=%#x\n",
+				bad_flags[i], ret, reg.flags);
+			goto err_free;
+		}
+	}
+
+	/* Active boundary groups must still be registered and free cleanly */
+	ret = io_uring_free_buf_ring(&ring, br0, 32, 0);
+	if (ret) {
+		fprintf(stderr, "free bgid 0 failed: %d\n", ret);
+		io_uring_free_buf_ring(&ring, br_max, 32, UINT16_MAX);
+		goto err_exit;
+	}
+	ret = io_uring_free_buf_ring(&ring, br_max, 32, UINT16_MAX);
+	if (ret) {
+		fprintf(stderr, "free bgid %u failed: %d\n", UINT16_MAX, ret);
+		goto err_exit;
+	}
+
+	io_uring_queue_exit(&ring);
+	return 0;
+
+err_free:
+	io_uring_free_buf_ring(&ring, br0, 32, 0);
+	io_uring_free_buf_ring(&ring, br_max, 32, UINT16_MAX);
+err_exit:
+	io_uring_queue_exit(&ring);
+	return 1;
 }
 
 static int test_bad_reg(int bgid)
@@ -561,6 +657,14 @@ int main(int argc, char *argv[])
 		ret = test_full_page_reg(bgids[i]);
 		if (ret == T_EXIT_FAIL) {
 			fprintf(stderr, "test_full_page_reg failed\n");
+			return T_EXIT_FAIL;
+		}
+	}
+
+	if (!no_buf_ring) {
+		ret = test_bad_args();
+		if (ret) {
+			fprintf(stderr, "test_bad_args failed\n");
 			return T_EXIT_FAIL;
 		}
 	}
