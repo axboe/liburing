@@ -125,6 +125,27 @@ static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 _Static_assert(IORING_OP_URING_CMD128 + 1 == IORING_OP_LAST,
 	       "Need an implementation for all IORING_OP_* codes");
 
+/*
+ * Number of SQ entries the SQE at the current head takes up. On a ring set
+ * up with IORING_SETUP_SQE_MIXED, a 128b SQE spans two entries and is
+ * identified by its opcode, and the second entry holds command payload
+ * rather than an SQE of its own.
+ */
+static inline unsigned sqe_entries(struct io_uring *ring,
+				   struct io_uring_sqe *sqe)
+{
+	if (!(ring->flags & IORING_SETUP_SQE_MIXED))
+		return 1;
+
+	switch (sqe->opcode) {
+	case IORING_OP_NOP128:
+	case IORING_OP_URING_CMD128:
+		return 2;
+	}
+
+	return 1;
+}
+
 void liburing_sanitize_ring(struct io_uring *ring)
 {
 	struct io_uring_sq *sq = &ring->sq;
@@ -145,10 +166,19 @@ void liburing_sanitize_ring(struct io_uring *ring)
 		head = io_uring_load_sq_head(ring);
 
 	while (head != sq->sqe_tail) {
+		unsigned left = sq->sqe_tail - head;
+		unsigned nr;
+
 		sqe = &sq->sqes[(head & sq->ring_mask) << shift];
 		if (sqe->opcode < IORING_OP_LAST)
 			sanitize_handlers[sqe->opcode](sqe);
-		head++;
+		/*
+		 * A 128b opcode queued in a single entry is rejected by the
+		 * kernel, which consumes just that one entry, so clamp the
+		 * step rather than walking past the tail.
+		 */
+		nr = sqe_entries(ring, sqe);
+		head += nr < left ? nr : left;
 	}
 }
 
