@@ -97,13 +97,13 @@ void io_uring_setup_ring_pointers(struct io_uring_params *p,
 	cq->ring_entries = *cq->kring_entries;
 }
 
-static size_t params_sqes_size(const struct io_uring_params *p, unsigned sqes)
+static size_t params_sqes_size(const struct io_uring_params *p, size_t sqes)
 {
 	sqes <<= io_uring_sqe_shift_from_flags(p->flags);
 	return sqes * sizeof(struct io_uring_sqe);
 }
 
-static size_t params_cq_size(const struct io_uring_params *p, unsigned cqes)
+static size_t params_cq_size(const struct io_uring_params *p, size_t cqes)
 {
 	cqes <<= io_uring_cqe_shift_from_flags(p->flags);
 	return cqes * sizeof(struct io_uring_cqe);
@@ -115,7 +115,7 @@ int io_uring_mmap(int fd, struct io_uring_params *p, struct io_uring_sq *sq,
 	size_t sqes_sz;
 	int ret;
 
-	sq->ring_sz = p->sq_off.array + p->sq_entries * sizeof(unsigned);
+	sq->ring_sz = p->sq_off.array + (size_t) p->sq_entries * sizeof(unsigned);
 	cq->ring_sz = p->cq_off.cqes + params_cq_size(p, p->cq_entries);
 
 	if (p->features & IORING_FEAT_SINGLE_MMAP) {
@@ -214,7 +214,7 @@ __cold int io_uring_queue_mmap(int fd, struct io_uring_params *p,
 
 static size_t io_uring_sqes_size(const struct io_uring *ring)
 {
-	return (ring->sq.ring_entries << io_uring_sqe_shift(ring)) *
+	return ((size_t) ring->sq.ring_entries << io_uring_sqe_shift(ring)) *
 	       sizeof(struct io_uring_sqe);
 }
 
@@ -350,7 +350,7 @@ static int io_uring_alloc_huge(unsigned entries, struct io_uring_params *p,
 	ring_mem = KRING_SIZE;
 	ring_mem += params_cq_size(p, cq_entries);
 	if (!(p->flags & IORING_SETUP_NO_SQARRAY))
-		ring_mem += sq_entries * sizeof(unsigned);
+		ring_mem += (size_t) sq_entries * sizeof(unsigned);
 	mem_used = sqes_mem + ring_mem;
 	mem_used = (mem_used + page_size - 1) & ~(page_size - 1);
 

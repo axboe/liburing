@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #define _POSIX_C_SOURCE 200112L
 
+#include <stdint.h>
 #include "lib.h"
 #include "syscall.h"
 #include "liburing.h"
@@ -33,7 +34,7 @@ int io_uring_register_buffers_update_tag(struct io_uring *ring, unsigned off,
 					 unsigned nr)
 {
 	liburing_sanitize_iovecs(iovecs, nr);
-	liburing_sanitize_region(tags, nr * sizeof(*tags));
+	liburing_sanitize_array(tags, nr, sizeof(*tags));
 
 	struct io_uring_rsrc_update2 up = {
 		.offset	= off,
@@ -51,7 +52,7 @@ int io_uring_register_buffers_tags(struct io_uring *ring,
 				   unsigned nr)
 {
 	liburing_sanitize_iovecs(iovecs, nr);
-	liburing_sanitize_region(tags, nr * sizeof(*tags));
+	liburing_sanitize_array(tags, nr, sizeof(*tags));
 
 	struct io_uring_rsrc_register reg = {
 		.nr = nr,
@@ -89,8 +90,8 @@ int io_uring_register_files_update_tag(struct io_uring *ring, unsigned off,
 					const int *files, const __u64 *tags,
 					unsigned nr_files)
 {
-	liburing_sanitize_region(files, nr_files * sizeof(*files));
-	liburing_sanitize_region(tags, nr_files * sizeof(*tags));
+	liburing_sanitize_array(files, nr_files, sizeof(*files));
+	liburing_sanitize_array(tags, nr_files, sizeof(*tags));
 
 	struct io_uring_rsrc_update2 up = {
 		.offset	= off,
@@ -112,7 +113,7 @@ int io_uring_register_files_update_tag(struct io_uring *ring, unsigned off,
 int io_uring_register_files_update(struct io_uring *ring, unsigned off,
 				   const int *files, unsigned nr_files)
 {
-	liburing_sanitize_region(files, nr_files * sizeof(*files));
+	liburing_sanitize_array(files, nr_files, sizeof(*files));
 
 	struct io_uring_rsrc_update up = {
 		.offset	= off,
@@ -131,14 +132,16 @@ static int increase_rlimit_nofile(unsigned nr)
 	if (ret < 0)
 		return ret;
 
-	if (rlim.rlim_cur < nr) {
+	if (rlim.rlim_cur < nr && rlim.rlim_cur < rlim.rlim_max) {
 		/*
-		 * Clamp to the hard limit so setrlimit(2) doesn't fail
-		 * with EINVAL and leave the registration failing with -EMFILE.
+		 * Clamp to the hard limit without overflowing rlim_cur so
+		 * setrlimit(2) doesn't fail with EINVAL and leave the
+		 * registration failing with -EMFILE.
 		 */
-		rlim.rlim_cur += nr;
-		if (rlim.rlim_cur > rlim.rlim_max)
+		if (nr > rlim.rlim_max - rlim.rlim_cur)
 			rlim.rlim_cur = rlim.rlim_max;
+		else
+			rlim.rlim_cur += nr;
 		__sys_setrlimit(RLIMIT_NOFILE, &rlim);
 	}
 
@@ -171,8 +174,8 @@ int io_uring_register_files_sparse(struct io_uring *ring, unsigned nr)
 int io_uring_register_files_tags(struct io_uring *ring, const int *files,
 				 const __u64 *tags, unsigned nr)
 {
-	liburing_sanitize_region(files, nr * sizeof(*files));
-	liburing_sanitize_region(tags, nr * sizeof(*tags));
+	liburing_sanitize_array(files, nr, sizeof(*files));
+	liburing_sanitize_array(tags, nr, sizeof(*tags));
 
 	struct io_uring_rsrc_register reg = {
 		.nr = nr,
@@ -201,7 +204,7 @@ int io_uring_register_files(struct io_uring *ring, const int *files,
 {
 	int ret, did_increase = 0;
 
-	liburing_sanitize_region(files, nr_files * sizeof(*files));
+	liburing_sanitize_array(files, nr_files, sizeof(*files));
 
 	do {
 		ret = do_register(ring, IORING_REGISTER_FILES, files, nr_files);
@@ -241,7 +244,12 @@ int io_uring_register_eventfd_async(struct io_uring *ring, int event_fd)
 int io_uring_register_probe(struct io_uring *ring, struct io_uring_probe *p,
 			    unsigned int nr_ops)
 {
-	liburing_sanitize_region(p, sizeof(*p) + nr_ops * sizeof(p->ops[0]));
+	size_t ops_sz = (size_t) nr_ops * sizeof(p->ops[0]);
+
+	if (ops_sz / sizeof(p->ops[0]) == nr_ops && ops_sz <= SIZE_MAX - sizeof(*p))
+		liburing_sanitize_region(p, sizeof(*p) + ops_sz);
+	else
+		liburing_sanitize_address(p);
 
 	return do_register(ring, IORING_REGISTER_PROBE, p, nr_ops);
 }
@@ -260,7 +268,7 @@ int io_uring_register_restrictions(struct io_uring *ring,
 				   struct io_uring_restriction *res,
 				   unsigned int nr_res)
 {
-	liburing_sanitize_region(res, nr_res * sizeof(*res));
+	liburing_sanitize_array(res, nr_res, sizeof(*res));
 
 	return do_register(ring, IORING_REGISTER_RESTRICTIONS, res, nr_res);
 }
@@ -276,7 +284,7 @@ int io_uring_register_iowq_aff(struct io_uring *ring, size_t cpusz,
 	if (cpusz >= (1U << 31))
 		return -EINVAL;
 
-	liburing_sanitize_region(mask, (unsigned int) cpusz);
+	liburing_sanitize_region(mask, cpusz);
 
 	return do_register(ring, IORING_REGISTER_IOWQ_AFF, mask, (int) cpusz);
 }

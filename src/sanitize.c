@@ -184,33 +184,53 @@ void liburing_sanitize_ring(struct io_uring *ring)
 
 void liburing_sanitize_address(const void *addr)
 {
+	if (!addr)
+		return;
 	if (__asan_address_is_poisoned(addr) != 0) {
 		__asan_describe_address((void *)addr);
 		exit(1);
 	}
 }
 
-void liburing_sanitize_region(const void *addr, unsigned int len)
+void liburing_sanitize_region(const void *addr, size_t len)
 {
+	if (!addr || !len)
+		return;
 	if (__asan_region_is_poisoned((void *)addr, len) != 0) {
 		__asan_describe_address((void *)addr);
 		exit(1);
 	}
 }
 
+void liburing_sanitize_array(const void *addr, size_t nr, size_t elem_sz)
+{
+	size_t total;
+
+	if (!addr || !nr || !elem_sz)
+		return;
+
+	total = nr * elem_sz;
+	if (total / elem_sz != nr)
+		return;
+
+	liburing_sanitize_region(addr, total);
+}
+
 void liburing_sanitize_iovecs(const struct iovec *iovecs, unsigned nr)
 {
+	size_t n = nr;
+	size_t iov_bytes;
 	unsigned i;
 
-	if (__asan_region_is_poisoned((void *)iovecs, nr * sizeof(*iovecs)) != 0) {
-		__asan_describe_address((void *)iovecs);
-		exit(1);
-	}
+	if (!iovecs || !nr)
+		return;
 
-	for (i = 0; i < nr; i++) {
-		if (__asan_region_is_poisoned((void *)iovecs[i].iov_base, iovecs[i].iov_len) != 0) {
-			__asan_describe_address((void *)iovecs[i].iov_base);
-			exit(1);
-		}
-	}
+	iov_bytes = n * sizeof(*iovecs);
+	if (iov_bytes / sizeof(*iovecs) != n)
+		return;
+
+	liburing_sanitize_region(iovecs, iov_bytes);
+
+	for (i = 0; i < nr; i++)
+		liburing_sanitize_region(iovecs[i].iov_base, iovecs[i].iov_len);
 }
