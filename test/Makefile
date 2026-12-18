@@ -230,6 +230,7 @@ test_srcs := \
 	recv-bundle-short-ooo.c \
 	recv-inc-ooo.c \
 	recv-msgall.c \
+	recv-msgall-seqpacket.c \
 	recv-msgall-stream.c \
 	recv-mshot-drain.c \
 	recv-mshot-fair.c \
