@@ -203,6 +203,9 @@ void liburing_sanitize_iovecs(const struct iovec *iovecs, unsigned nr)
 {
 	unsigned i;
 
+	if (!iovecs)
+		return;
+
 	if (__asan_region_is_poisoned((void *)iovecs, nr * sizeof(*iovecs)) != 0) {
 		__asan_describe_address((void *)iovecs);
 		exit(1);

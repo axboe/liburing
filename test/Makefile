@@ -256,6 +256,7 @@ test_srcs := \
 	ring-query.c \
 	rsrc_tags.c \
 	rw_merge_test.c \
+	sanitize-null.c \
 	self.c \
 	recvsend_bundle.c \
 	recvsend_bundle-inc.c \
