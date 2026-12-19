@@ -13,11 +13,23 @@ static inline void sanitize_sqe_addr(struct io_uring_sqe *sqe)
 		exit(1);
 	}
 }
-static inline void sanitize_sqe_optval(struct io_uring_sqe *sqe)
+static inline void sanitize_sqe_uring_cmd(struct io_uring_sqe *sqe)
 {
-	if (__asan_region_is_poisoned((void *) (unsigned long) sqe->optval, sqe->optlen) != 0) {
-		__asan_describe_address((void *) (unsigned long) sqe->optval);
-		exit(1);
+	switch (sqe->cmd_op) {
+	case SOCKET_URING_OP_GETSOCKOPT:
+	case SOCKET_URING_OP_SETSOCKOPT:
+		if ((int) sqe->optlen > 0)
+			liburing_sanitize_region(
+				(void *) (unsigned long) sqe->optval,
+				sqe->optlen);
+		break;
+	case SOCKET_URING_OP_GETSOCKNAME:
+		sanitize_sqe_addr(sqe);
+		liburing_sanitize_region((void *) (unsigned long) sqe->addr3,
+					 sizeof(socklen_t));
+		break;
+	default:
+		break;
 	}
 }
 static inline void sanitize_sqe_addr2(struct io_uring_sqe *sqe)
@@ -102,7 +114,7 @@ static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_FGETXATTR] = sanitize_sqe_addr_and_add2,
 	[IORING_OP_GETXATTR] = sanitize_sqe_all_addrs,
 	[IORING_OP_SOCKET] = sanitize_sqe_addr,
-	[IORING_OP_URING_CMD] = sanitize_sqe_optval,
+	[IORING_OP_URING_CMD] = sanitize_sqe_uring_cmd,
 	[IORING_OP_SEND_ZC] = sanitize_sqe_addr_and_add2,
 	[IORING_OP_SENDMSG_ZC] = sanitize_sqe_addr,
 	[IORING_OP_READ_MULTISHOT] = sanitize_sqe_addr,
@@ -120,7 +132,7 @@ static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_WRITEV_FIXED] = sanitize_sqe_addr,
 	[IORING_OP_PIPE] = sanitize_sqe_addr,
 	[IORING_OP_NOP128] = sanitize_sqe_nop,
-	[IORING_OP_URING_CMD128] = sanitize_sqe_optval,
+	[IORING_OP_URING_CMD128] = sanitize_sqe_nop,
 	[IORING_OP_COPY_FILE_RANGE] = sanitize_sqe_nop,
 };
 _Static_assert(IORING_OP_COPY_FILE_RANGE + 1 == IORING_OP_LAST,
@@ -171,7 +183,9 @@ void liburing_sanitize_ring(struct io_uring *ring)
 		unsigned nr;
 
 		sqe = &sq->sqes[(head & sq->ring_mask) << shift];
-		if (sqe->opcode < IORING_OP_LAST)
+		if (sqe->opcode < IORING_OP_LAST &&
+		    !(sqe->opcode == IORING_OP_URING_CMD &&
+		      (ring->flags & IORING_SETUP_SQE128)))
 			sanitize_handlers[sqe->opcode](sqe);
 		/*
 		 * A 128b opcode queued in a single entry is rejected by the
