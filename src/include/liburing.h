@@ -1335,7 +1335,8 @@ io_uring_recvmsg_cmsg_firsthdr(struct io_uring_recvmsg_out *o,
 {
 	unsigned char *LIBURING_UNSAFE_INDEXABLE name;
 
-	if (o->controllen < sizeof(struct cmsghdr))
+	if (o->controllen < sizeof(struct cmsghdr) ||
+	    msgh->msg_controllen < sizeof(struct cmsghdr))
 		return NULL;
 
 	name = (unsigned char *) io_uring_recvmsg_name(o);
@@ -1350,17 +1351,37 @@ io_uring_recvmsg_cmsg_nexthdr(struct io_uring_recvmsg_out *o, struct msghdr *msg
 {
 	unsigned char *LIBURING_UNSAFE_INDEXABLE end;
 	unsigned char *LIBURING_UNSAFE_INDEXABLE first;
+	unsigned char *LIBURING_UNSAFE_INDEXABLE cur;
+	size_t clen, rem, step;
 
 	if (cmsg->cmsg_len < sizeof(struct cmsghdr))
 		return NULL;
 	first = (unsigned char *) io_uring_recvmsg_cmsg_firsthdr(o, msgh);
-	end = first + o->controllen;
-	cmsg = (struct cmsghdr *)((unsigned char *) cmsg +
-			CMSG_ALIGN(cmsg->cmsg_len));
-
-	if ((unsigned char *) cmsg + sizeof(struct cmsghdr) > end)
+	if (!first)
 		return NULL;
-	if (((unsigned char *) cmsg) + CMSG_ALIGN(cmsg->cmsg_len) > end)
+
+	clen = o->controllen;
+	if (clen > msgh->msg_controllen)
+		clen = msgh->msg_controllen;
+	end = first + clen;
+	cur = (unsigned char *) cmsg;
+	if (cur < first || cur >= end)
+		return NULL;
+
+	rem = (size_t) (end - cur);
+	step = CMSG_ALIGN(cmsg->cmsg_len);
+	if (step < cmsg->cmsg_len || step > rem)
+		return NULL;
+	cur += step;
+	rem -= step;
+
+	if (rem < sizeof(struct cmsghdr))
+		return NULL;
+	cmsg = (struct cmsghdr *) cur;
+	if (cmsg->cmsg_len < sizeof(struct cmsghdr))
+		return NULL;
+	step = CMSG_ALIGN(cmsg->cmsg_len);
+	if (step < cmsg->cmsg_len || step > rem)
 		return NULL;
 
 	return LIBURING_FORGE_SINGLE(struct cmsghdr *, cmsg);
