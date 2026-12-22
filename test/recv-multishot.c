@@ -533,6 +533,76 @@ static int test_recvmsg_validate(void)
 	return 0;
 }
 
+static int test_recvmsg_cmsg_bounds(void)
+{
+	struct io_uring_recvmsg_out *o;
+	unsigned char buf[256];
+	struct cmsghdr *cmsg, *next;
+	struct cmsghdr fake;
+	struct msghdr msgh;
+	size_t hdr_sz = CMSG_ALIGN(sizeof(struct cmsghdr));
+
+	memset(buf, 0, sizeof(buf));
+	memset(&msgh, 0, sizeof(msgh));
+	o = (struct io_uring_recvmsg_out *) buf;
+
+	/* truncated buffer where msg_controllen cannot hold a cmsghdr */
+	o->controllen = 128;
+	msgh.msg_controllen = 0;
+	if (io_uring_recvmsg_cmsg_firsthdr(o, &msgh))
+		return -1;
+
+	/* o->controllen too small must not cause NULL arithmetic in nexthdr */
+	o->controllen = sizeof(struct cmsghdr) - 1;
+	msgh.msg_controllen = 128;
+	memset(&fake, 0, sizeof(fake));
+	fake.cmsg_len = sizeof(struct cmsghdr);
+	if (io_uring_recvmsg_cmsg_nexthdr(o, &msgh, &fake))
+		return -1;
+
+	/* CMSG_ALIGN(SIZE_MAX) wraps to 0; must not loop on the same header */
+	o->controllen = 128;
+	msgh.msg_controllen = 128;
+	cmsg = io_uring_recvmsg_cmsg_firsthdr(o, &msgh);
+	if (!cmsg)
+		return -1;
+	cmsg->cmsg_len = (size_t) -1;
+	if (io_uring_recvmsg_cmsg_nexthdr(o, &msgh, cmsg))
+		return -1;
+
+	/* cmsg_len larger than remaining control space must be rejected */
+	cmsg->cmsg_len = o->controllen + sizeof(struct cmsghdr);
+	if (io_uring_recvmsg_cmsg_nexthdr(o, &msgh, cmsg))
+		return -1;
+
+	/* next header with cmsg_len < sizeof(struct cmsghdr) must be rejected */
+	cmsg->cmsg_len = sizeof(struct cmsghdr);
+	if (io_uring_recvmsg_cmsg_nexthdr(o, &msgh, cmsg))
+		return -1;
+
+	/* next header with wrapping cmsg_len must be rejected */
+	next = (struct cmsghdr *) ((unsigned char *) cmsg + hdr_sz);
+	next->cmsg_len = (size_t) -1;
+	if (io_uring_recvmsg_cmsg_nexthdr(o, &msgh, cmsg))
+		return -1;
+
+	/* o->controllen > msg_controllen must not walk past msg_controllen */
+	next->cmsg_len = sizeof(struct cmsghdr);
+	msgh.msg_controllen = hdr_sz;
+	if (io_uring_recvmsg_cmsg_nexthdr(o, &msgh, cmsg))
+		return -1;
+
+	/* valid two-header sequence walks cleanly and terminates */
+	o->controllen = 2 * hdr_sz;
+	msgh.msg_controllen = 128;
+	if (io_uring_recvmsg_cmsg_nexthdr(o, &msgh, cmsg) != next)
+		return -1;
+	if (io_uring_recvmsg_cmsg_nexthdr(o, &msgh, next))
+		return -1;
+
+	return 0;
+}
+
 static int test_enobuf(void)
 {
 	struct io_uring ring;
@@ -626,6 +696,12 @@ int main(int argc, char *argv[])
 	ret = test_recvmsg_validate();
 	if (ret) {
 		fprintf(stderr, "test_recvmsg_validate() failed: %d\n", ret);
+		return T_EXIT_FAIL;
+	}
+
+	ret = test_recvmsg_cmsg_bounds();
+	if (ret) {
+		fprintf(stderr, "test_recvmsg_cmsg_bounds() failed: %d\n", ret);
 		return T_EXIT_FAIL;
 	}
 
