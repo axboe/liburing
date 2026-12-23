@@ -65,6 +65,7 @@ test_srcs := \
 	a0908ae19763.c \
 	a4c0b3decb33.c \
 	accept.c \
+	accept-cancel-wake.c \
 	accept-link.c \
 	accept-mshot-stress.c \
 	accept-non-empty.c \
