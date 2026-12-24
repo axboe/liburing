@@ -20,6 +20,12 @@ static inline void sanitize_sqe_optval(struct io_uring_sqe *sqe)
 		exit(1);
 	}
 }
+static inline void sanitize_sqe_uring_cmd(struct io_uring_sqe *sqe)
+{
+	if (sqe->cmd_op == SOCKET_URING_OP_GETSOCKOPT ||
+	    sqe->cmd_op == SOCKET_URING_OP_SETSOCKOPT)
+		sanitize_sqe_optval(sqe);
+}
 static inline void sanitize_sqe_addr2(struct io_uring_sqe *sqe)
 {
 	if (__asan_address_is_poisoned((void *) (unsigned long) sqe->addr2) != 0) {
@@ -102,7 +108,7 @@ static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_FGETXATTR] = sanitize_sqe_addr_and_add2,
 	[IORING_OP_GETXATTR] = sanitize_sqe_all_addrs,
 	[IORING_OP_SOCKET] = sanitize_sqe_addr,
-	[IORING_OP_URING_CMD] = sanitize_sqe_optval,
+	[IORING_OP_URING_CMD] = sanitize_sqe_uring_cmd,
 	[IORING_OP_SEND_ZC] = sanitize_sqe_addr_and_add2,
 	[IORING_OP_SENDMSG_ZC] = sanitize_sqe_addr,
 	[IORING_OP_READ_MULTISHOT] = sanitize_sqe_addr,
@@ -120,7 +126,7 @@ static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_WRITEV_FIXED] = sanitize_sqe_addr,
 	[IORING_OP_PIPE] = sanitize_sqe_addr,
 	[IORING_OP_NOP128] = sanitize_sqe_nop,
-	[IORING_OP_URING_CMD128] = sanitize_sqe_optval,
+	[IORING_OP_URING_CMD128] = sanitize_sqe_uring_cmd,
 	[IORING_OP_COPY_FILE_RANGE] = sanitize_sqe_nop,
 };
 _Static_assert(IORING_OP_COPY_FILE_RANGE + 1 == IORING_OP_LAST,
