@@ -525,6 +525,21 @@ IOURINGINLINE unsigned io_uring_cqe_nr(const struct io_uring_cqe *cqe)
 	return 1U << shift;
 }
 
+/*
+ * Number of CQ ring slots taken by 'cqe' on 'ring'. IORING_CQE_F_32 only
+ * changes that on a ring set up with IORING_SETUP_CQE_MIXED. On other rings
+ * the flag can still show up, e.g. passed through by IORING_OP_MSG_RING to
+ * an IORING_SETUP_CQE32 ring, and must not advance the head by two.
+ */
+_LOCAL_INLINE unsigned __io_uring_cqe_slots(const struct io_uring *ring,
+						  const struct io_uring_cqe *cqe)
+	LIBURING_NOEXCEPT
+{
+	if (!(ring->flags & IORING_SETUP_CQE_MIXED))
+		return 1;
+	return io_uring_cqe_nr(cqe);
+}
+
 struct io_uring_cqe_iter {
 	struct io_uring_cqe *LIBURING_UNSAFE_INDEXABLE cqes;
 	unsigned mask;
@@ -556,7 +571,8 @@ IOURINGINLINE bool io_uring_cqe_iter_next(struct io_uring_cqe_iter *iter,
 
 	*cqe = LIBURING_FORGE_SINGLE(struct io_uring_cqe *,
 			&iter->cqes[(iter->head++ & iter->mask) << iter->shift]);
-	if ((*cqe)->flags & IORING_CQE_F_32)
+	/* F_32 only means two slots on a CQE_MIXED ring, where shift is 0 */
+	if (!iter->shift && ((*cqe)->flags & IORING_CQE_F_32))
 		iter->head++;
 	return true;
 }
@@ -598,7 +614,7 @@ IOURINGINLINE void io_uring_cqe_seen(struct io_uring *ring,
 	LIBURING_NOEXCEPT
 {
 	if (cqe)
-		io_uring_cq_advance(ring, io_uring_cqe_nr(cqe));
+		io_uring_cq_advance(ring, __io_uring_cqe_slots(ring, cqe));
 }
 
 /*
@@ -1982,7 +1998,7 @@ _LOCAL_INLINE bool io_uring_skip_cqe(struct io_uring *ring,
 	if (cqe->res < 0)
 		*err = cqe->res;
 out:
-	io_uring_cq_advance(ring, io_uring_cqe_nr(cqe));
+	io_uring_cq_advance(ring, __io_uring_cqe_slots(ring, cqe));
 	return !*err;
 }
 
