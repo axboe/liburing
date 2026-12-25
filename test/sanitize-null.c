@@ -62,6 +62,44 @@ static int test_uring_cmd(int cmd128)
 	return T_EXIT_PASS;
 }
 
+/*
+ * MSG_RING addr/addr3 are not user pointers, so a sanitizer build
+ * must not check them as such on submit. The request below is
+ * expected to complete with an error from the kernel; the bug was
+ * the sanitizer crashing before it was submitted.
+ */
+static int test_msg_ring_fd(struct io_uring *ring)
+{
+	struct io_uring ring2;
+	struct io_uring_sqe *sqe;
+	struct io_uring_cqe *cqe;
+	int ret;
+
+	ret = io_uring_queue_init(8, &ring2, 0);
+	if (ret < 0)
+		return T_EXIT_SKIP;
+
+	sqe = io_uring_get_sqe(ring);
+	io_uring_prep_msg_ring_fd(sqe, ring2.ring_fd, -1, 0, 0, 0);
+	ret = io_uring_submit(ring);
+	if (ret != 1) {
+		fprintf(stderr, "msg_ring submit: %d\n", ret);
+		io_uring_queue_exit(&ring2);
+		return T_EXIT_FAIL;
+	}
+	ret = io_uring_wait_cqe(ring, &cqe);
+	if (ret < 0 || cqe->res >= 0) {
+		fprintf(stderr, "msg_ring cqe: %d/%d\n", ret,
+			ret < 0 ? 0 : cqe->res);
+		io_uring_queue_exit(&ring2);
+		return T_EXIT_FAIL;
+	}
+	io_uring_cqe_seen(ring, cqe);
+	io_uring_queue_exit(&ring2);
+	return T_EXIT_PASS;
+}
+
+
 int main(int argc, char *argv[])
 {
 	struct io_uring ring;
@@ -85,6 +123,10 @@ int main(int argc, char *argv[])
 		return T_EXIT_FAIL;
 	}
 
+	if (test_msg_ring_fd(&ring) == T_EXIT_FAIL) {
+		io_uring_queue_exit(&ring);
+		return T_EXIT_FAIL;
+	}
 	io_uring_queue_exit(&ring);
 
 	if (test_uring_cmd(0) == T_EXIT_FAIL)
