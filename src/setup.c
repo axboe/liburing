@@ -249,17 +249,33 @@ __cold int io_uring_ring_dontfork(struct io_uring *ring)
 	if (!ring->sq.ring_ptr || !ring->sq.sqes || !ring->cq.ring_ptr)
 		return -EINVAL;
 
-	len = io_uring_sqes_size(ring);
+	/*
+	 * For a library allocated NO_MMAP ring, sqes_sz is the size of the
+	 * whole mapping, which may be a huge page holding both the SQEs and
+	 * the SQ/CQ rings. madvise() on part of a hugetlb mapping fails with
+	 * -EINVAL, as the VMA cannot be split at a non-huge-page boundary,
+	 * so advise the full mapping and skip the ring region inside it.
+	 * sqes_sz is zero for application provided memory, where the SQE
+	 * size is derived from the ring state instead.
+	 */
+	len = ring->sq.sqes_sz;
+	if (!len)
+		len = io_uring_sqes_size(ring);
 	ret = __sys_madvise(ring->sq.sqes, len, MADV_DONTFORK);
 	if (ret < 0)
 		return ret;
 
-	len = ring->sq.ring_sz;
-	if (!len)
-		len = io_uring_rings_size(ring);
-	ret = __sys_madvise(ring->sq.ring_ptr, len, MADV_DONTFORK);
-	if (ret < 0)
-		return ret;
+	if (!ring->sq.sqes_sz ||
+	    (uintptr_t) ring->sq.ring_ptr < (uintptr_t) ring->sq.sqes ||
+	    (uintptr_t) ring->sq.ring_ptr - (uintptr_t) ring->sq.sqes >=
+		    ring->sq.sqes_sz) {
+		len = ring->sq.ring_sz;
+		if (!len)
+			len = io_uring_rings_size(ring);
+		ret = __sys_madvise(ring->sq.ring_ptr, len, MADV_DONTFORK);
+		if (ret < 0)
+			return ret;
+	}
 
 	if (ring->cq.ring_ptr != ring->sq.ring_ptr) {
 		len = ring->cq.ring_sz;
