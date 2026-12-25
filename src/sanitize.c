@@ -45,11 +45,6 @@ static inline void sanitize_sqe_addr_and_add2(struct io_uring_sqe *sqe)
 	sanitize_sqe_addr(sqe);
 	sanitize_sqe_addr2(sqe);
 }
-static inline void sanitize_sqe_addr_and_add3(struct io_uring_sqe *sqe)
-{
-	sanitize_sqe_addr(sqe);
-	sanitize_sqe_addr3(sqe);
-}
 static inline void sanitize_sqe_all_addrs(struct io_uring_sqe *sqe)
 {
 	sanitize_sqe_addr(sqe);
