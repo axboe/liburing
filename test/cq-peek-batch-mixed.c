@@ -181,6 +181,41 @@ int main(int argc, char *argv[])
 		goto err;
 	}
 
+	/*
+	 * Verify a leading skip entry followed by a CQ_OVERFLOW flush does not
+	 * clobber count to 0 inside io_uring_peek_batch_cqe().
+	 */
+	io_uring_queue_exit(&ring);
+	memset(&p, 0, sizeof(p));
+	p.flags = IORING_SETUP_CQE_MIXED | IORING_SETUP_CQSIZE;
+	p.cq_entries = 16;
+	if (io_uring_queue_init_params(16, &ring, &p)) {
+		fprintf(stderr, "second ring setup failed\n");
+		return T_EXIT_FAIL;
+	}
+	if (ring.cq.ring_entries != 16) {
+		io_uring_queue_exit(&ring);
+		return T_EXIT_SKIP;
+	}
+	/* Advance head/tail to slot 1, then fill slots 1..14 (14 plain CQEs). */
+	if (queue_nops(&ring, 1, 0, 100))
+		goto err;
+	CHECK_BATCH(&ring, got, cqes, 16, 1);
+	advance_cqes(&ring, cqes, got);
+	if (queue_nops(&ring, 14, 0, 101))
+		goto err;
+	/* Leave 2 non-contiguous free slots (15 and 0): 32b CQE spills to overflow. */
+	if (queue_nops(&ring, 1, 1, 200))
+		goto err;
+	/* Consume the 14 plain CQEs so the skip entry sits at CQ head. */
+	CHECK_BATCH(&ring, got, cqes, 16, 14);
+	advance_cqes(&ring, cqes, got);
+	/* Peek must consume the skip, flush overflow, and return the 32b CQE. */
+	CHECK_BATCH(&ring, got, cqes, 8, 1);
+	if (check_cqe(cqes[0], 200, 1))
+		goto err;
+	advance_cqes(&ring, cqes, got);
+
 	io_uring_queue_exit(&ring);
 	return T_EXIT_PASS;
 err:

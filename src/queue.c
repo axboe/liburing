@@ -216,8 +216,10 @@ static inline bool io_uring_peek_batch_cqe_(struct io_uring *ring,
 		head += io_uring_cqe_nr(cqe);
 		cqes[nr++] = cqe;
 	}
+	if (!nr)
+		return false;
 	*count = nr;
-	return nr != 0;
+	return true;
 }
 
 /*
