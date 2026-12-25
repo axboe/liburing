@@ -113,5 +113,30 @@ int main(int argc, char *argv[])
 	ret = test_dontfork(&ring, "queue_init_mem");
 	io_uring_queue_exit(&ring);
 	munmap(buf, buf_size);
+	if (ret != T_EXIT_PASS)
+		return ret;
+
+	/*
+	 * Library allocated NO_MMAP memory. With enough entries the SQEs
+	 * exceed a page and io_uring_alloc_huge() puts the SQEs and the
+	 * SQ/CQ rings in a single MAP_HUGETLB mapping, where madvise() on
+	 * part of the mapping fails with -EINVAL. Skip when no huge pages
+	 * are available or the kernel lacks NO_MMAP support.
+	 */
+	memset(&p, 0, sizeof(p));
+	p.flags = IORING_SETUP_NO_MMAP;
+	ret = io_uring_queue_init_params(2048, &ring, &p);
+	if (ret < 0) {
+		if (ret == -ENOMEM || ret == -EINVAL || ret == -EPERM ||
+		    ret == -ENOSYS) {
+			fprintf(stdout,
+				"skipping NO_MMAP hugetlb case: %d\n", ret);
+			return T_EXIT_PASS;
+		}
+		fprintf(stderr, "queue_init_params NO_MMAP: %d\n", ret);
+		return T_EXIT_FAIL;
+	}
+	ret = test_dontfork(&ring, "queue_init_params NO_MMAP");
+	io_uring_queue_exit(&ring);
 	return ret;
 }
