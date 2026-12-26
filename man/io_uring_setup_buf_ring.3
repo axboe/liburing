@@ -75,7 +75,7 @@ can be replaced by providing
 .IR "params->ring_entries = nentries" " and"
 .IR "params->flags = flags" .
 The benefit of doing so is that fields added later (\fImin_left\fR,
-\fIalign_shift\fR) are also passed through to the kernel; refer to
+\fIinc_align\fR) are also passed through to the kernel; refer to
 .BR io_uring_register_buf_ring (3)
 for details on these fields.  The value of \fIparams->ring_addr\fR is
 ignored.

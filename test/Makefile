@@ -229,6 +229,7 @@ test_srcs := \
 	read-write.c \
 	recv-bundle-buf-len.c \
 	recv-bundle-short-ooo.c \
+	recv-inc-align.c \
 	recv-inc-ooo.c \
 	recv-msgall.c \
 	recv-msgall-seqpacket.c \
