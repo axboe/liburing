@@ -41,7 +41,9 @@ struct io_uring_buf_reg {
     __u16 bgid;
     __u16 flags;
     __u32 min_left;
-    __u32 resv[5];
+    __u16 inc_align;
+    __u16 resv2;
+    __u32 resv[4];
 };
 .EE
 .in
@@ -74,6 +76,37 @@ byte. Only valid with
 .B IOU_PBUF_RING_INC
 set in
 .I flags .
+.I inc_align
+if set, must be a power of 2. Each use of an incrementally consumed buffer
+then consumes the length of the transfer rounded up to a multiple of
+.I inc_align ,
+or all that is left of the buffer if that is less. If the buffers
+themselves are aligned, each completion then starts at an aligned address,
+which is mostly useful for datagram sockets, where each completion holds
+one message. The
+.I res
+field of the CQE still holds the actual length of the transfer. The
+application must round it up the same way to find where the next
+completion for that buffer ID starts. The padding is not written to, and it
+counts as consumed when the remainder is checked against
+.I min_left .
+For a multishot receive set up with
+.BR io_uring_prep_recvmsg_multishot (3),
+the header is aligned this way, but the name, control data and payload that
+follow it are only aligned if
+.I msg_namelen
+and
+.I msg_controllen
+are multiples of
+.I inc_align
+as well. A transfer that is done in multiple steps is padded at each step, so
+a receive bundle is never extended with more data once a part of it has
+completed, and a buffer ring used for sends should not set this field. Only
+valid with
+.B IOU_PBUF_RING_INC
+set in
+.I flags .
+Available since 7.6.
 The rest of the fields are reserved and must be cleared to zero.
 
 The
