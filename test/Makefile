@@ -260,6 +260,7 @@ test_srcs := \
 	rsrc_tags.c \
 	rw_merge_test.c \
 	sanitize-null.c \
+	sanitize-spans.c \
 	self.c \
 	recvsend_bundle.c \
 	recvsend_bundle-inc.c \
