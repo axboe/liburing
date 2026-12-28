@@ -200,6 +200,8 @@ __cold int io_uring_queue_mmap(int fd, struct io_uring_params *p,
 {
 	int ret;
 
+	if (!p || !ring)
+		return -EINVAL;
 	memset(ring, 0, sizeof(*ring));
 	ret = io_uring_mmap(fd, p, &ring->sq, &ring->cq);
 	if (!ret) {
@@ -246,6 +248,8 @@ __cold int io_uring_ring_dontfork(struct io_uring *ring)
 	size_t len;
 	int ret;
 
+	if (!ring)
+		return -EINVAL;
 	if (!ring->sq.ring_ptr || !ring->sq.sqes || !ring->cq.ring_ptr)
 		return -EINVAL;
 
@@ -528,6 +532,8 @@ int io_uring_queue_init_mem(unsigned entries, struct io_uring *ring,
 			    struct io_uring_params *p,
 			    void *buf, size_t buf_size)
 {
+	if (!ring || !p)
+		return -EINVAL;
 	/* should already be set... */
 	p->flags |= IORING_SETUP_NO_MMAP;
 	return io_uring_queue_init_try_nosqarr(entries, ring, p, buf, buf_size);
@@ -538,6 +544,8 @@ int io_uring_queue_init_params(unsigned entries, struct io_uring *ring,
 {
 	int ret;
 
+	if (!ring || !p)
+		return -EINVAL;
 	ret = io_uring_queue_init_try_nosqarr(entries, ring, p, NULL, 0);
 	return ret >= 0 ? 0 : ret;
 }
@@ -559,8 +567,13 @@ __cold int io_uring_queue_init(unsigned entries, struct io_uring *ring,
 
 __cold void io_uring_queue_exit(struct io_uring *ring)
 {
-	struct io_uring_sq *sq = &ring->sq;
-	struct io_uring_cq *cq = &ring->cq;
+	struct io_uring_sq *sq;
+	struct io_uring_cq *cq;
+
+	if (!ring)
+		return;
+	sq = &ring->sq;
+	cq = &ring->cq;
 
 	if (!(ring->int_flags & INT_FLAG_APP_MEM)) {
 		__sys_munmap(sq->sqes, sq->sqes_sz);
@@ -583,6 +596,8 @@ __cold struct io_uring_probe *io_uring_get_probe_ring(struct io_uring *ring)
 	size_t len;
 	int r;
 
+	if (!ring)
+		return NULL;
 	len = sizeof(*probe) + 256 * sizeof(struct io_uring_probe_op);
 	probe = malloc(len);
 	if (!probe)
@@ -649,7 +664,7 @@ ssize_t io_uring_memory_size_params(unsigned entries, struct io_uring_params *p)
 	long page_size;
 	ssize_t ret;
 
-	if (!entries)
+	if (!p || !entries)
 		return -EINVAL;
 	if (entries > KERN_MAX_ENTRIES) {
 		if (!(p->flags & IORING_SETUP_CLAMP))
@@ -687,6 +702,8 @@ __cold ssize_t io_uring_mlock_size_params(unsigned entries,
 	struct io_uring ring;
 	ssize_t ret;
 
+	if (!p)
+		return -EINVAL;
 	memset(&lp, 0, sizeof(lp));
 
 	/*
@@ -799,6 +816,11 @@ struct io_uring_buf_ring *io_uring_setup_buf_ring_param(struct io_uring *ring,
 	struct io_uring_buf_reg reg;
 	struct io_uring_buf_ring *br;
 
+	if (!ring || !params || !err) {
+		if (err)
+			*err = -EINVAL;
+		return NULL;
+	}
 	reg = *params;
 	br = br_setup(ring, &reg, err);
 	if (br)
@@ -815,6 +837,11 @@ struct io_uring_buf_ring *io_uring_setup_buf_ring(struct io_uring *ring,
 	struct io_uring_buf_reg reg;
 	struct io_uring_buf_ring *br;
 
+	if (!ring || !err) {
+		if (err)
+			*err = -EINVAL;
+		return NULL;
+	}
 	if (bgid < 0 || bgid > UINT16_MAX || flags > UINT16_MAX) {
 		*err = -EINVAL;
 		return NULL;
@@ -838,6 +865,8 @@ int io_uring_free_buf_ring(struct io_uring *ring, struct io_uring_buf_ring *br,
 {
 	int ret;
 
+	if (!ring || !br)
+		return -EINVAL;
 	ret = io_uring_unregister_buf_ring(ring, bgid);
 	if (ret)
 		return ret;

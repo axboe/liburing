@@ -67,6 +67,9 @@ static int _io_uring_get_cqe(struct io_uring *ring,
 	bool looped = false;
 	int err = 0;
 
+	if (!ring || !cqe_ptr)
+		return -EINVAL;
+
 	do {
 		bool need_enter = false;
 		unsigned flags = ring_enter_flags(ring);
@@ -159,7 +162,11 @@ int __io_uring_get_cqe(struct io_uring *ring, struct io_uring_cqe **cqe_ptr,
 
 int io_uring_get_events(struct io_uring *ring)
 {
-	int flags = IORING_ENTER_GETEVENTS | ring_enter_flags(ring);
+	int flags;
+
+	if (!ring)
+		return -EINVAL;
+	flags = IORING_ENTER_GETEVENTS | ring_enter_flags(ring);
 
 	return __sys_io_uring_enter(ring->enter_ring_fd, 0, 0, flags, NULL);
 }
@@ -227,6 +234,8 @@ static inline bool io_uring_peek_batch_cqe_(struct io_uring *ring,
 unsigned io_uring_peek_batch_cqe(struct io_uring *ring,
 				 struct io_uring_cqe **cqes, unsigned count)
 {
+	if (!ring || (count && !cqes))
+		return 0;
 	if (io_uring_peek_batch_cqe_(ring, cqes, &count))
 		return count;
 
@@ -340,6 +349,8 @@ static int io_uring_wait_cqes_new(struct io_uring *ring,
 static int __io_uring_submit_timeout(struct io_uring *ring, unsigned wait_nr,
 				     struct __kernel_timespec *ts)
 {
+	if (!ring)
+		return -EINVAL;
 	struct io_uring_sqe *sqe;
 	int ret;
 
@@ -366,6 +377,9 @@ int io_uring_wait_cqes(struct io_uring *ring, struct io_uring_cqe **cqe_ptr,
 {
 	int to_submit = 0;
 
+	if (!ring || !cqe_ptr)
+		return -EINVAL;
+
 	if (ts) {
 		if (ring->features & IORING_FEAT_EXT_ARG)
 			return io_uring_wait_cqes_new(ring, cqe_ptr, wait_nr,
@@ -384,6 +398,8 @@ int io_uring_wait_cqes_min_timeout(struct io_uring *ring,
 				   struct __kernel_timespec *ts,
 				   unsigned int min_wait_usec, sigset_t *sigmask)
 {
+	if (!ring || !cqe_ptr)
+		return -EINVAL;
 	if (!(ring->features & IORING_FEAT_MIN_TIMEOUT))
 		return -EINVAL;
 	return io_uring_wait_cqes_new(ring, cqe_ptr, wait_nr, ts, min_wait_usec,
@@ -465,6 +481,8 @@ int io_uring_submit_and_wait_min_timeout(struct io_uring *ring,
 					 unsigned min_wait,
 					 sigset_t *sigmask)
 {
+	if (!ring || !cqe_ptr)
+		return -EINVAL;
 	if (!(ring->features & IORING_FEAT_MIN_TIMEOUT))
 		return -EINVAL;
 	return __io_uring_submit_and_wait_timeout(ring, cqe_ptr, wait_nr, ts,
@@ -477,6 +495,8 @@ int io_uring_submit_and_wait_timeout(struct io_uring *ring,
 				     struct __kernel_timespec *ts,
 				     sigset_t *sigmask)
 {
+	if (!ring || !cqe_ptr)
+		return -EINVAL;
 	return __io_uring_submit_and_wait_timeout(ring, cqe_ptr, wait_nr, ts, 0,
 						  sigmask);
 }
@@ -518,6 +538,8 @@ static int __io_uring_submit(struct io_uring *ring, unsigned submitted,
 
 static int __io_uring_submit_and_wait(struct io_uring *ring, unsigned wait_nr)
 {
+	if (!ring)
+		return -EINVAL;
 	return __io_uring_submit(ring, __io_uring_flush_sq(ring), wait_nr, false);
 }
 
@@ -528,6 +550,8 @@ static int __io_uring_submit_and_wait(struct io_uring *ring, unsigned wait_nr)
  */
 int io_uring_submit(struct io_uring *ring)
 {
+	if (!ring)
+		return -EINVAL;
 	return __io_uring_submit_and_wait(ring, 0);
 }
 
@@ -543,6 +567,8 @@ int io_uring_submit_and_wait(struct io_uring *ring, unsigned wait_nr)
 
 int io_uring_submit_and_get_events(struct io_uring *ring)
 {
+	if (!ring)
+		return -EINVAL;
 	return __io_uring_submit(ring, __io_uring_flush_sq(ring), 0, true);
 }
 

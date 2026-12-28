@@ -1999,7 +1999,11 @@ IOURINGINLINE int __io_uring_peek_cqe(struct io_uring *ring,
 	struct io_uring_cqe *cqe;
 	int err = 0;
 	unsigned available;
-	unsigned mask = ring->cq.ring_mask;
+	unsigned mask;
+
+	if (!ring || !cqe_ptr)
+		return -EINVAL;
+	mask = ring->cq.ring_mask;
 	unsigned shift = io_uring_cqe_shift(ring);
 
 	do {
@@ -2089,9 +2093,15 @@ IOURINGINLINE int io_uring_wait_cqe(struct io_uring *ring,
 IOURINGINLINE struct io_uring_sqe *_io_uring_get_sqe(struct io_uring *ring)
 	LIBURING_NOEXCEPT
 {
-	struct io_uring_sq *sq = &ring->sq;
-	unsigned head = io_uring_load_sq_head(ring), tail = sq->sqe_tail;
+	struct io_uring_sq *sq;
+	unsigned head, tail;
 	struct io_uring_sqe *sqe;
+
+	if (!ring)
+		return NULL;
+	sq = &ring->sq;
+	head = io_uring_load_sq_head(ring);
+	tail = sq->sqe_tail;
 
 	if (tail - head >= sq->ring_entries)
 		return NULL;
