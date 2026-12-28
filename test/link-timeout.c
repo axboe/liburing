@@ -1140,6 +1140,126 @@ err:
 	return 1;
 }
 
+static bool has_read_multishot(struct io_uring *ring)
+{
+	struct io_uring_probe *p;
+	bool ret;
+
+	p = io_uring_get_probe_ring(ring);
+	if (!p)
+		return false;
+	ret = io_uring_opcode_supported(p, IORING_OP_READ_MULTISHOT);
+	io_uring_free_probe(p);
+	return ret;
+}
+
+static int test_link_timeout_iowq(struct io_uring *ring, bool multishot)
+{
+	struct __kernel_timespec timeout = { .tv_nsec = 100 * 1000 * 1000 };
+	struct __kernel_timespec give_up = { .tv_sec = 1 };
+	struct io_uring_sqe *sqe;
+	struct io_uring_cqe *cqe;
+	int fds[2], ret, i;
+	char buf;
+
+	enum {
+		NOP,
+		READ,
+		TIMEOUT,
+		NR_REQUESTS,
+	};
+
+	if (pipe(fds) < 0) {
+		perror("pipe");
+		return 1;
+	}
+
+	/*
+	 * The NOP completes in io-wq, and the worker goes on with the read
+	 * and blocks in it. If the read is multishot, the worker only arms
+	 * poll for it. The timeout has to fire nevertheless.
+	 */
+	sqe = io_uring_get_sqe(ring);
+	if (!sqe) {
+		fprintf(stderr, "get sqe failed\n");
+		goto err;
+	}
+	io_uring_prep_nop(sqe);
+	sqe->flags |= IOSQE_ASYNC | IOSQE_IO_LINK;
+	sqe->user_data = NOP;
+
+	sqe = io_uring_get_sqe(ring);
+	if (!sqe) {
+		fprintf(stderr, "get sqe failed\n");
+		goto err;
+	}
+	if (multishot)
+		io_uring_prep_read_multishot(sqe, fds[0], 0, 0, 0);
+	else
+		io_uring_prep_read(sqe, fds[0], &buf, 1, 0);
+	sqe->flags |= IOSQE_IO_LINK;
+	sqe->user_data = READ;
+
+	sqe = io_uring_get_sqe(ring);
+	if (!sqe) {
+		fprintf(stderr, "get sqe failed\n");
+		goto err;
+	}
+	io_uring_prep_link_timeout(sqe, &timeout, 0);
+	sqe->user_data = TIMEOUT;
+
+	ret = io_uring_submit(ring);
+	if (ret != NR_REQUESTS) {
+		fprintf(stderr, "sqe submit failed: %d\n", ret);
+		goto err;
+	}
+
+	for (i = 0; i < NR_REQUESTS; i++) {
+		ret = io_uring_wait_cqe_timeout(ring, &cqe, &give_up);
+		if (ret < 0) {
+			fprintf(stderr, "linked timeout didn't fire: %d\n", ret);
+			goto err;
+		}
+		switch (cqe->user_data) {
+		case NOP:
+			if (cqe->res) {
+				fprintf(stderr, "NOP got %d, wanted 0\n",
+					cqe->res);
+				goto err;
+			}
+			break;
+		case READ:
+			if (cqe->res != -EINTR && cqe->res != -ECANCELED) {
+				fprintf(stderr, "Read got %d\n", cqe->res);
+				goto err;
+			}
+			break;
+		case TIMEOUT:
+			if (cqe->res != -EALREADY && cqe->res != -ETIME &&
+			    cqe->res != -ENOENT) {
+				fprintf(stderr, "Link timeout got %d\n",
+					cqe->res);
+				goto err;
+			}
+			break;
+		default:
+			fprintf(stderr, "Unexpected user_data %" PRIu64 "\n",
+				(uint64_t)cqe->user_data);
+			goto err;
+		}
+		io_uring_cqe_seen(ring, cqe);
+	}
+
+	ret = 0;
+out:
+	close(fds[0]);
+	close(fds[1]);
+	return ret;
+err:
+	ret = 1;
+	goto out;
+}
+
 int main(int argc, char *argv[])
 {
 	struct io_uring ring;
@@ -1262,6 +1382,19 @@ int main(int argc, char *argv[])
 		return ret;
 	}
 
+	ret = test_link_timeout_iowq(&ring, false);
+	if (ret) {
+		printf("test_link_timeout_iowq failed\n");
+		return ret;
+	}
+
+	if (has_read_multishot(&ring)) {
+		ret = test_link_timeout_iowq(&ring, true);
+		if (ret) {
+			printf("test_link_timeout_iowq multishot failed\n");
+			return ret;
+		}
+	}
 
 	return T_EXIT_PASS;
 }
