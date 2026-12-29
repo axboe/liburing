@@ -178,6 +178,7 @@ test_srcs := \
 	mkdir.c \
 	mock_file.c \
 	msg-ring.c \
+	msg-ring-cqe32.c \
 	msg-ring-fd.c \
 	msg-ring-flags.c \
 	msg-ring-overflow.c \

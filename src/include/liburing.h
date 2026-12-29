@@ -525,6 +525,25 @@ IOURINGINLINE unsigned io_uring_cqe_nr(const struct io_uring_cqe *cqe)
 	return 1U << shift;
 }
 
+/*
+ * Number of CQ ring slots that 'cqe' takes up on 'ring'. IORING_CQE_F_32 marks
+ * a CQE that occupies two slots, but only on a ring set up with
+ * IORING_SETUP_CQE_MIXED, where the other CQEs are 16 bytes. On a ring set up
+ * with IORING_SETUP_CQE32 every CQE is one 32 byte slot and the flag carries
+ * no meaning. The kernel still sets it on a CQE32 ring when a message sent
+ * with IORING_MSG_RING_FLAGS_PASS asks for it, so it must not be read as a
+ * second slot there.
+ */
+_LOCAL_INLINE unsigned io_uring_cqe_slots(const struct io_uring *ring,
+					   const struct io_uring_cqe *cqe)
+	LIBURING_NOEXCEPT
+{
+	if (!(ring->flags & IORING_SETUP_CQE32) && (cqe->flags & IORING_CQE_F_32))
+		return 2;
+
+	return 1;
+}
+
 struct io_uring_cqe_iter {
 	struct io_uring_cqe *LIBURING_UNSAFE_INDEXABLE cqes;
 	unsigned mask;
@@ -551,13 +570,17 @@ IOURINGINLINE bool io_uring_cqe_iter_next(struct io_uring_cqe_iter *iter,
 					  struct io_uring_cqe **cqe)
 	LIBURING_NOEXCEPT
 {
-	if (iter->head == iter->tail)
+	unsigned head = iter->head;
+
+	if (head == iter->tail)
 		return false;
 
 	*cqe = LIBURING_FORGE_SINGLE(struct io_uring_cqe *,
-			&iter->cqes[(iter->head++ & iter->mask) << iter->shift]);
-	if ((*cqe)->flags & IORING_CQE_F_32)
-		iter->head++;
+			&iter->cqes[(head++ & iter->mask) << iter->shift]);
+	/* see io_uring_cqe_slots(), only a mixed ring has two slot CQEs */
+	if (!iter->shift && ((*cqe)->flags & IORING_CQE_F_32))
+		head++;
+	iter->head = head;
 	return true;
 }
 
@@ -598,7 +621,7 @@ IOURINGINLINE void io_uring_cqe_seen(struct io_uring *ring,
 	LIBURING_NOEXCEPT
 {
 	if (cqe)
-		io_uring_cq_advance(ring, io_uring_cqe_nr(cqe));
+		io_uring_cq_advance(ring, io_uring_cqe_slots(ring, cqe));
 }
 
 /*
@@ -1982,7 +2005,7 @@ _LOCAL_INLINE bool io_uring_skip_cqe(struct io_uring *ring,
 	if (cqe->res < 0)
 		*err = cqe->res;
 out:
-	io_uring_cq_advance(ring, io_uring_cqe_nr(cqe));
+	io_uring_cq_advance(ring, io_uring_cqe_slots(ring, cqe));
 	return !*err;
 }
 

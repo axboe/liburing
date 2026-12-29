@@ -26,6 +26,20 @@ This function is useful when advancing the CQ ring with
 on rings that use
 .B IORING_SETUP_CQE_MIXED
 where both 16-byte and 32-byte CQEs may be present.
+.PP
+On a ring set up with
+.B IORING_SETUP_CQE32
+every CQE is one 32 byte slot, so a CQE always consumes a single slot there
+and the count this function returns must not be used to advance the ring. The
+kernel does set
+.B IORING_CQE_F_32
+on such a ring for a message sent with
+.BR IORING_MSG_RING_FLAGS_PASS ,
+which makes this function return 2 for it.
+.BR io_uring_cqe_seen (3)
+and
+.BR io_uring_for_each_cqe (3)
+account for the ring layout and consume one slot for it.
 
 .SH RETURN VALUE
 Returns 1 for normal CQEs, or 2 for 32-byte CQEs.
