@@ -265,24 +265,6 @@ if compile_prog "-Werror -Warray-bounds=0" "" "array_bounds"; then
 fi
 print_config "array_bounds" "$array_bounds"
 
-
-##########################################
-# check for __kernel_rwf_t
-__kernel_rwf_t="no"
-cat > $TMPC << EOF
-#include <linux/fs.h>
-int main(int argc, char **argv)
-{
-  __kernel_rwf_t x;
-  x = 0;
-  return x;
-}
-EOF
-if compile_prog "" "" "__kernel_rwf_t"; then
-  __kernel_rwf_t="yes"
-fi
-print_config "__kernel_rwf_t" "$__kernel_rwf_t"
-
 ##########################################
 # check for __kernel_timespec
 __kernel_timespec="no"
@@ -627,9 +609,6 @@ print_config "has_bounds_safety" "$has_bounds_safety"
 if test "$liburing_nolibc" = "yes"; then
   output_sym "CONFIG_NOLIBC"
 fi
-if test "$__kernel_rwf_t" = "yes"; then
-  output_sym "CONFIG_HAVE_KERNEL_RWF_T"
-fi
 if test "$__kernel_timespec" = "yes"; then
   output_sym "CONFIG_HAVE_KERNEL_TIMESPEC"
 fi
@@ -711,26 +690,45 @@ cat > $io_uring_version_h << EOF
 EOF
 
 # generate compat.h
+compat_fallback() {
+  for feature do
+    if test "$feature" = "yes"; then
+      echo 1
+      return
+    fi
+  done
+  echo 0
+}
+
 compat_h="src/include/liburing/compat.h"
 cat > $compat_h << EOF
 /* SPDX-License-Identifier: MIT */
 #ifndef LIBURING_COMPAT_H
 #define LIBURING_COMPAT_H
 
-EOF
+#include <stdint.h>
+#include <linux/types.h>
+#include <linux/ioctl.h>
+#include <linux/fs.h>
+#include <linux/version.h>
 
-if test "$__kernel_rwf_t" != "yes"; then
-cat >> $compat_h << EOF
-typedef int __kernel_rwf_t;
+/* Linux 4.14 added __kernel_rwf_t to <linux/fs.h>. */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0)
+typedef int __bitwise __kernel_rwf_t;
+#endif
 
-EOF
-fi
-
-cat >> $compat_h << EOF
+/*
+ * The application may use different kernel headers than liburing did.
+ * Use configure's results only on compilers without __has_include.
+ * GCC before 10 needs the header names in quotes.
+ */
 #if defined(__has_include)
-/* introduced in C++17 & C23 */
-/* quotes "" quotes needed for GCC < 10 */
-#if __has_include("linux/time_types.h")
+#define LIBURING_HAS_INCLUDE(header, fallback) __has_include(header)
+#else
+#define LIBURING_HAS_INCLUDE(header, fallback) fallback
+#endif
+
+#if LIBURING_HAS_INCLUDE("linux/time_types.h", $(compat_fallback "$__kernel_timespec"))
 #include <linux/time_types.h>
 #else
 struct __kernel_timespec {
@@ -738,61 +736,22 @@ struct __kernel_timespec {
 	long long	tv_nsec;
 };
 #endif
-
 #define UAPI_LINUX_IO_URING_H_SKIP_LINUX_TIME_TYPES_H 1
-#endif
 
-EOF
-
-if test "$__kernel_timespec" != "yes"; then
-cat >> $compat_h << EOF
-#if !defined(__has_include)
-#include <stdint.h>
-
-struct __kernel_timespec {
-	int64_t		tv_sec;
-	long long	tv_nsec;
-};
-
-/* <linux/time_types.h> is not available, so it can't be included */
-#define UAPI_LINUX_IO_URING_H_SKIP_LINUX_TIME_TYPES_H 1
-#endif
-EOF
-else
-cat >> $compat_h << EOF
-#if !defined(__has_include)
-#include <linux/time_types.h>
-/* <linux/time_types.h> is included above and not needed again */
-#define UAPI_LINUX_IO_URING_H_SKIP_LINUX_TIME_TYPES_H 1
-#endif
-EOF
-fi
-if test "$open_how" != "yes"; then
-cat >> $compat_h << EOF
-#include <inttypes.h>
-
+#if LIBURING_HAS_INCLUDE("linux/openat2.h", $(compat_fallback "$open_how"))
+#include <linux/openat2.h>
+#else
 struct open_how {
 	uint64_t	flags;
 	uint64_t	mode;
 	uint64_t	resolve;
 };
+#endif
 
-EOF
-else cat >> $compat_h << EOF
-#include <linux/openat2.h>
-
-EOF
-fi
-if [ "$glibc_statx" = "no" ] && [ "$statx" = "yes" ]; then
-cat >> $compat_h << EOF
-#include <sys/stat.h>
-
-EOF
-fi
-if test "$futexv" != "yes"; then
-cat >> $compat_h << EOF
-#include <inttypes.h>
-
+#if LIBURING_HAS_INCLUDE("linux/futex.h", $(compat_fallback "$futexv"))
+#include <linux/futex.h>
+#endif
+#ifndef FUTEX_WAITV_MAX
 #define FUTEX_32	2
 #define FUTEX_WAITV_MAX	128
 
@@ -802,6 +761,25 @@ struct futex_waitv {
 	uint32_t	flags;
 	uint32_t	__reserved;
 };
+#endif
+
+#if LIBURING_HAS_INCLUDE("linux/blkdev.h", $(compat_fallback "$discard_cmd" "$zone_reset_all_cmd"))
+#include <linux/blkdev.h>
+#endif
+#ifndef BLOCK_URING_CMD_DISCARD
+#define BLOCK_URING_CMD_DISCARD			_IO(0x12, 0)
+#endif
+#ifndef BLOCK_URING_CMD_ZONE_RESET_ALL
+#define BLOCK_URING_CMD_ZONE_RESET_ALL		_IO(0x12, 1)
+#endif
+
+#undef LIBURING_HAS_INCLUDE
+
+EOF
+
+if [ "$glibc_statx" = "no" ] && [ "$statx" = "yes" ]; then
+cat >> $compat_h << EOF
+#include <sys/stat.h>
 
 EOF
 fi
@@ -814,38 +792,6 @@ typedef enum
   P_PID,		/* Wait for specified process.  */
   P_PGID		/* Wait for members of process group.  */
 } idtype_t;
-EOF
-fi
-
-if test "$discard_cmd" != "yes"; then
-cat >> $compat_h << EOF
-
-#include <linux/ioctl.h>
-
-#ifndef BLOCK_URING_CMD_DISCARD
-#define BLOCK_URING_CMD_DISCARD                        _IO(0x12, 0)
-#endif
-
-EOF
-else cat >> $compat_h << EOF
-#include <linux/blkdev.h>
-
-EOF
-fi
-
-if test "$zone_reset_all_cmd" != "yes"; then
-cat >> $compat_h << EOF
-
-#include <linux/ioctl.h>
-
-#ifndef BLOCK_URING_CMD_ZONE_RESET_ALL
-#define BLOCK_URING_CMD_ZONE_RESET_ALL			_IO(0x12, 1)
-#endif
-
-EOF
-else cat >> $compat_h << EOF
-#include <linux/blkdev.h>
-
 EOF
 fi
 
