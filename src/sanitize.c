@@ -367,8 +367,14 @@ void liburing_sanitize_address(const void *addr)
 
 void liburing_sanitize_region(const void *addr, unsigned int len)
 {
-	if (__asan_region_is_poisoned((void *)addr, len) != 0) {
-		__asan_describe_address((void *)addr);
+	void *bad = __asan_region_is_poisoned((void *)addr, len);
+
+	if (bad) {
+		/*
+		 * The first poisoned byte, not the start of the region, is
+		 * what the report should point at.
+		 */
+		__asan_describe_address(bad);
 		exit(1);
 	}
 }
