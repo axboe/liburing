@@ -15,6 +15,7 @@
 
 /* anything > 1 should be fine, do bigger than FAST_IOV to be sure */
 #define IOVS		16
+#define BUF_SIZE	64
 #define	INFLIGHT	256
 
 enum {
@@ -66,10 +67,10 @@ done:
 	return NULL;
 }
 
-static int queue_sends(struct io_uring *ring, int send_fd, struct thread_data *td, struct msghdr *msghdr)
+static int queue_sends(struct io_uring *ring, int send_fd, struct thread_data *td, struct msghdr *msghdr,
+		       char *buf)
 {
 	struct io_uring_sqe *sqe;
-	char buf[64];
 	int i, ret, sbuf;
 	struct iovec *iovs = msghdr->msg_iov;
 
@@ -80,10 +81,10 @@ static int queue_sends(struct io_uring *ring, int send_fd, struct thread_data *t
 		return 1;
 	}
 
-	memset(buf, 0xaa, sizeof(buf));
+	memset(buf, 0xaa, BUF_SIZE);
 	for (i = 0; i < IOVS; i++) {
 		iovs[i].iov_base = buf;
-		iovs[i].iov_len = sizeof(buf);
+		iovs[i].iov_len = BUF_SIZE;
 	}
 
 	/* fill send buffer */
@@ -117,6 +118,7 @@ int main(int argc, char *argv[])
 	struct sockaddr_in saddr;
 	int val, send_fd, ret, sockfd, seen_sends = 0;
 	struct thread_data td;
+	char buf[BUF_SIZE];
 	struct iovec iovs[IOVS];
 	struct msghdr msghdr = {
 		.msg_iov = iovs,
@@ -196,7 +198,7 @@ int main(int argc, char *argv[])
 			send_fd = cqe->res;
 			io_uring_cqe_seen(&ring, cqe);
 
-			ret = queue_sends(&ring, send_fd, &td, &msghdr);
+			ret = queue_sends(&ring, send_fd, &td, &msghdr, buf);
 			if (ret)
 				exit(T_EXIT_FAIL);
 			break;
