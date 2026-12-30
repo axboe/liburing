@@ -173,6 +173,33 @@ static inline void sanitize_sqe_recv(struct io_uring_sqe *sqe)
 		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
 					 sqe->len);
 }
+/*
+ * The timeout is read from a struct __kernel_timespec at addr, unless it is
+ * passed as a value with IORING_TIMEOUT_IMMEDIATE_ARG.
+ */
+static inline void sanitize_sqe_timespec(struct io_uring_sqe *sqe)
+{
+	if (!(sqe->timeout_flags & IORING_TIMEOUT_IMMEDIATE_ARG))
+		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+					 sizeof(struct __kernel_timespec));
+}
+
+/*
+ * A timeout or link timeout update reads its new timespec from addr2, unless
+ * the time is passed as a value with IORING_TIMEOUT_IMMEDIATE_ARG, which
+ * must not be looked at as a pointer at all. A plain removal carries no
+ * timespec.
+ */
+static inline void sanitize_sqe_timeout_update(struct io_uring_sqe *sqe)
+{
+	if (sqe->timeout_flags & IORING_TIMEOUT_IMMEDIATE_ARG)
+		return;
+	if (sqe->timeout_flags & IORING_TIMEOUT_UPDATE_MASK)
+		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr2,
+					 sizeof(struct __kernel_timespec));
+	else
+		sanitize_sqe_addr2(sqe);
+}
 
 typedef void (*sanitize_sqe_handler)(struct io_uring_sqe *sqe);
 static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
@@ -187,11 +214,11 @@ static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_SYNC_FILE_RANGE] = sanitize_sqe_addr,
 	[IORING_OP_SENDMSG] = sanitize_sqe_msghdr,
 	[IORING_OP_RECVMSG] = sanitize_sqe_msghdr,
-	[IORING_OP_TIMEOUT] = sanitize_sqe_addr,
-	[IORING_OP_TIMEOUT_REMOVE] = sanitize_sqe_addr2,
+	[IORING_OP_TIMEOUT] = sanitize_sqe_timespec,
+	[IORING_OP_TIMEOUT_REMOVE] = sanitize_sqe_timeout_update,
 	[IORING_OP_ACCEPT] = sanitize_sqe_addr_and_add2,
 	[IORING_OP_ASYNC_CANCEL] = sanitize_sqe_nop,
-	[IORING_OP_LINK_TIMEOUT] = sanitize_sqe_addr,
+	[IORING_OP_LINK_TIMEOUT] = sanitize_sqe_timespec,
 	[IORING_OP_CONNECT] = sanitize_sqe_addr,
 	[IORING_OP_FALLOCATE] = sanitize_sqe_nop,
 	[IORING_OP_OPENAT] = sanitize_sqe_addr,
