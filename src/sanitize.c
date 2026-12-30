@@ -54,12 +54,29 @@ static inline void sanitize_sqe_all_addrs(struct io_uring_sqe *sqe)
 static inline void sanitize_sqe_nop(struct io_uring_sqe *sqe)
 {
 }
+static inline void sanitize_sqe_iovecs(struct io_uring_sqe *sqe)
+{
+	const struct iovec *iov = (const struct iovec *) (uintptr_t) sqe->addr;
+
+	/*
+	 * With a selected buffer the kernel only takes iov_len from each
+	 * entry to size the buffer to pick, iov_base is never used, and a
+	 * valid program may leave a stale pointer there. Check the array
+	 * alone then.
+	 */
+	if (sqe->flags & IOSQE_BUFFER_SELECT) {
+		if (iov)
+			liburing_sanitize_region(iov, sqe->len * sizeof(*iov));
+	} else {
+		liburing_sanitize_iovecs(iov, sqe->len);
+	}
+}
 
 typedef void (*sanitize_sqe_handler)(struct io_uring_sqe *sqe);
 static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_NOP] = sanitize_sqe_nop,
-	[IORING_OP_READV] = sanitize_sqe_addr,
-	[IORING_OP_WRITEV] = sanitize_sqe_addr,
+	[IORING_OP_READV] = sanitize_sqe_iovecs,
+	[IORING_OP_WRITEV] = sanitize_sqe_iovecs,
 	[IORING_OP_FSYNC] = sanitize_sqe_addr,
 	[IORING_OP_READ_FIXED] = sanitize_sqe_addr,
 	[IORING_OP_WRITE_FIXED] = sanitize_sqe_addr,
@@ -117,8 +134,8 @@ static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_LISTEN] = sanitize_sqe_addr,
 	[IORING_OP_RECV_ZC] = sanitize_sqe_addr,
 	[IORING_OP_EPOLL_WAIT] = sanitize_sqe_addr,
-	[IORING_OP_READV_FIXED] = sanitize_sqe_addr,
-	[IORING_OP_WRITEV_FIXED] = sanitize_sqe_addr,
+	[IORING_OP_READV_FIXED] = sanitize_sqe_iovecs,
+	[IORING_OP_WRITEV_FIXED] = sanitize_sqe_iovecs,
 	[IORING_OP_PIPE] = sanitize_sqe_addr,
 	[IORING_OP_NOP128] = sanitize_sqe_nop,
 	[IORING_OP_URING_CMD128] = sanitize_sqe_uring_cmd,
