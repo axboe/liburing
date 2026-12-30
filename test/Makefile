@@ -84,6 +84,7 @@ test_srcs := \
 	buf-ring-put.c \
 	buf-ring-stress.c \
 	buf-ring-upgrade.c \
+	buf-select-iov-sanitize.c \
 	cancel-fd-userdata.c \
 	cancel-race.c \
 	cbpf_filter.c \
@@ -334,6 +335,7 @@ asan_test_srcs := \
 	xfail_prep_link_timeout_out_of_scope.c \
 	xfail_readv_iovecs_out_of_scope.c \
 	xfail_register_buffers_out_of_scope.c \
+	xfail_sendmsg_msghdr_out_of_scope.c \
 	xfail_submit_wait_out_of_scope.c \
 	# EOL
 
