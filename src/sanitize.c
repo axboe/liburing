@@ -71,6 +71,42 @@ static inline void sanitize_sqe_iovecs(struct io_uring_sqe *sqe)
 		liburing_sanitize_iovecs(iov, sqe->len);
 	}
 }
+static inline void sanitize_sqe_msghdr(struct io_uring_sqe *sqe)
+{
+	const struct msghdr *msg = (const struct msghdr *) (uintptr_t) sqe->addr;
+
+	/*
+	 * Reading the header is instrumented as well, so a msghdr that has
+	 * been freed is reported from here. The kernel then reads the iovec
+	 * array with every buffer it describes, the address and the control
+	 * data, so check all of those too, with the iovec array alone under
+	 * IOSQE_BUFFER_SELECT as in sanitize_sqe_iovecs().
+	 */
+	if (!msg)
+		return;
+	if (msg->msg_iovlen) {
+		if (sqe->flags & IOSQE_BUFFER_SELECT)
+			liburing_sanitize_region(msg->msg_iov,
+					 (unsigned int) (msg->msg_iovlen *
+							 sizeof(struct iovec)));
+		else
+			liburing_sanitize_iovecs(msg->msg_iov,
+						 (unsigned int) msg->msg_iovlen);
+	}
+	/*
+	 * A multishot recvmsg gets the address and the control data written
+	 * into the receive buffer itself, the msghdr only provides their
+	 * sizes, so msg_name and msg_control are not used as pointers there.
+	 */
+	if (sqe->opcode == IORING_OP_RECVMSG &&
+	    (sqe->ioprio & IORING_RECV_MULTISHOT))
+		return;
+	if (msg->msg_name && msg->msg_namelen)
+		liburing_sanitize_region(msg->msg_name, msg->msg_namelen);
+	if (msg->msg_control && msg->msg_controllen)
+		liburing_sanitize_region(msg->msg_control,
+					 (unsigned int) msg->msg_controllen);
+}
 
 typedef void (*sanitize_sqe_handler)(struct io_uring_sqe *sqe);
 static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
@@ -83,8 +119,8 @@ static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_POLL_ADD] = sanitize_sqe_addr,
 	[IORING_OP_POLL_REMOVE] = sanitize_sqe_nop,
 	[IORING_OP_SYNC_FILE_RANGE] = sanitize_sqe_addr,
-	[IORING_OP_SENDMSG] = sanitize_sqe_addr,
-	[IORING_OP_RECVMSG] = sanitize_sqe_addr,
+	[IORING_OP_SENDMSG] = sanitize_sqe_msghdr,
+	[IORING_OP_RECVMSG] = sanitize_sqe_msghdr,
 	[IORING_OP_TIMEOUT] = sanitize_sqe_addr,
 	[IORING_OP_TIMEOUT_REMOVE] = sanitize_sqe_addr2,
 	[IORING_OP_ACCEPT] = sanitize_sqe_addr_and_add2,
@@ -122,7 +158,7 @@ static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_SOCKET] = sanitize_sqe_addr,
 	[IORING_OP_URING_CMD] = sanitize_sqe_uring_cmd,
 	[IORING_OP_SEND_ZC] = sanitize_sqe_addr_and_add2,
-	[IORING_OP_SENDMSG_ZC] = sanitize_sqe_addr,
+	[IORING_OP_SENDMSG_ZC] = sanitize_sqe_msghdr,
 	[IORING_OP_READ_MULTISHOT] = sanitize_sqe_addr,
 	[IORING_OP_WAITID] = sanitize_sqe_addr_and_add2,
 	[IORING_OP_FUTEX_WAIT] = sanitize_sqe_addr,
