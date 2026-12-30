@@ -5,6 +5,8 @@
 #include <sanitizer/asan_interface.h>
 #include <stdlib.h>
 #include "liburing.h"
+#include <sys/epoll.h>
+#include <linux/futex.h>
 
 static inline void sanitize_sqe_addr(struct io_uring_sqe *sqe)
 {
@@ -147,6 +149,30 @@ static inline void sanitize_sqe_timeout_update(struct io_uring_sqe *sqe)
 	else
 		sanitize_sqe_addr2(sqe);
 }
+/*
+ * futex_wait and futex_wake operate on a u32 at addr.
+ */
+static inline void sanitize_sqe_u32(struct io_uring_sqe *sqe)
+{
+	liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+				 sizeof(__u32));
+}
+
+/*
+ * futex_waitv reads len struct futex_waitv from addr, and epoll_wait fills
+ * up to len struct epoll_event at addr.
+ */
+static inline void sanitize_sqe_futexv(struct io_uring_sqe *sqe)
+{
+	liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+				 sqe->len * sizeof(struct futex_waitv));
+}
+
+static inline void sanitize_sqe_epoll_events(struct io_uring_sqe *sqe)
+{
+	liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+				 sqe->len * sizeof(struct epoll_event));
+}
 
 typedef void (*sanitize_sqe_handler)(struct io_uring_sqe *sqe);
 static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
@@ -201,15 +227,15 @@ static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_SENDMSG_ZC] = sanitize_sqe_addr,
 	[IORING_OP_READ_MULTISHOT] = sanitize_sqe_addr,
 	[IORING_OP_WAITID] = sanitize_sqe_addr_and_add2,
-	[IORING_OP_FUTEX_WAIT] = sanitize_sqe_addr,
-	[IORING_OP_FUTEX_WAKE] = sanitize_sqe_addr,
-	[IORING_OP_FUTEX_WAITV] = sanitize_sqe_addr,
+	[IORING_OP_FUTEX_WAIT] = sanitize_sqe_u32,
+	[IORING_OP_FUTEX_WAKE] = sanitize_sqe_u32,
+	[IORING_OP_FUTEX_WAITV] = sanitize_sqe_futexv,
 	[IORING_OP_FIXED_FD_INSTALL] = sanitize_sqe_addr,
 	[IORING_OP_FTRUNCATE] = sanitize_sqe_addr,
 	[IORING_OP_BIND] = sanitize_sqe_addr,
 	[IORING_OP_LISTEN] = sanitize_sqe_addr,
 	[IORING_OP_RECV_ZC] = sanitize_sqe_addr,
-	[IORING_OP_EPOLL_WAIT] = sanitize_sqe_addr,
+	[IORING_OP_EPOLL_WAIT] = sanitize_sqe_epoll_events,
 	[IORING_OP_READV_FIXED] = sanitize_sqe_addr,
 	[IORING_OP_WRITEV_FIXED] = sanitize_sqe_addr,
 	[IORING_OP_PIPE] = sanitize_sqe_addr,
