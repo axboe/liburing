@@ -108,6 +108,73 @@ static inline void sanitize_sqe_msghdr(struct io_uring_sqe *sqe)
 					 (unsigned int) msg->msg_controllen);
 }
 
+/*
+ * read and write move len bytes between the file and addr. With a selected
+ * buffer the kernel ignores addr and reads into the buffer it picks, len
+ * only being the maximum size, so addr is not looked at then.
+ */
+static inline void sanitize_sqe_buffer(struct io_uring_sqe *sqe)
+{
+	if (sqe->flags & IOSQE_BUFFER_SELECT)
+		return;
+	liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+				 sqe->len);
+}
+
+/*
+ * send and send_zc take len bytes from addr, unless the send is vectored
+ * and addr holds len iovecs, or the data comes from a registered buffer or a
+ * selected buffer and addr is not used at all. The set of ioprio flags the
+ * kernel accepts differs between the two. addr2, when set, is the
+ * destination address of addr_len bytes.
+ */
+static inline void sanitize_sqe_send(struct io_uring_sqe *sqe)
+{
+	unsigned int flags = sqe->ioprio;
+	unsigned int valid = IORING_RECVSEND_POLL_FIRST |
+			     IORING_RECVSEND_BUNDLE |
+			     IORING_SEND_VECTORIZED |
+			     IORING_RECVSEND_FIXED_BUF;
+
+	if (sqe->opcode == IORING_OP_SEND_ZC)
+		valid = IORING_RECVSEND_POLL_FIRST |
+			IORING_RECVSEND_FIXED_BUF |
+			IORING_SEND_ZC_REPORT_USAGE |
+			IORING_SEND_VECTORIZED;
+	/*
+	 * Flags the kernel does not know fail the SQE before any buffer is
+	 * looked at, so there is nothing to check then, and the layout the
+	 * flags would describe cannot be trusted either.
+	 */
+	if (flags & ~valid)
+		return;
+
+	if (flags & IORING_SEND_VECTORIZED) {
+		liburing_sanitize_iovecs((const struct iovec *) (uintptr_t)
+					 sqe->addr, sqe->len);
+	} else if (!(flags & IORING_RECVSEND_FIXED_BUF) &&
+		   !(sqe->flags & IOSQE_BUFFER_SELECT)) {
+		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+					 sqe->len);
+	}
+	if (sqe->addr2)
+		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr2,
+					 sqe->addr_len);
+}
+
+/*
+ * recv fills len bytes at addr, unless a selected or registered buffer or
+ * bundling supplies the buffer and addr is not used at all.
+ */
+static inline void sanitize_sqe_recv(struct io_uring_sqe *sqe)
+{
+	if (!(sqe->flags & IOSQE_BUFFER_SELECT) &&
+	    !(sqe->ioprio & (IORING_RECVSEND_FIXED_BUF |
+			     IORING_RECVSEND_BUNDLE)))
+		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+					 sqe->len);
+}
+
 typedef void (*sanitize_sqe_handler)(struct io_uring_sqe *sqe);
 static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_NOP] = sanitize_sqe_nop,
@@ -132,12 +199,12 @@ static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_CLOSE] = sanitize_sqe_addr,
 	[IORING_OP_FILES_UPDATE] = sanitize_sqe_addr,
 	[IORING_OP_STATX] = sanitize_sqe_addr_and_add2,
-	[IORING_OP_READ] = sanitize_sqe_addr,
-	[IORING_OP_WRITE] = sanitize_sqe_addr,
+	[IORING_OP_READ] = sanitize_sqe_buffer,
+	[IORING_OP_WRITE] = sanitize_sqe_buffer,
 	[IORING_OP_FADVISE] = sanitize_sqe_nop,
 	[IORING_OP_MADVISE] = sanitize_sqe_addr,
-	[IORING_OP_SEND] = sanitize_sqe_addr_and_add2,
-	[IORING_OP_RECV] = sanitize_sqe_addr,
+	[IORING_OP_SEND] = sanitize_sqe_send,
+	[IORING_OP_RECV] = sanitize_sqe_recv,
 	[IORING_OP_OPENAT2] = sanitize_sqe_addr_and_add2,
 	[IORING_OP_EPOLL_CTL] = sanitize_sqe_addr,
 	[IORING_OP_SPLICE] = sanitize_sqe_nop,
@@ -157,7 +224,7 @@ static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_GETXATTR] = sanitize_sqe_all_addrs,
 	[IORING_OP_SOCKET] = sanitize_sqe_addr,
 	[IORING_OP_URING_CMD] = sanitize_sqe_uring_cmd,
-	[IORING_OP_SEND_ZC] = sanitize_sqe_addr_and_add2,
+	[IORING_OP_SEND_ZC] = sanitize_sqe_send,
 	[IORING_OP_SENDMSG_ZC] = sanitize_sqe_msghdr,
 	[IORING_OP_READ_MULTISHOT] = sanitize_sqe_addr,
 	[IORING_OP_WAITID] = sanitize_sqe_addr_and_add2,
