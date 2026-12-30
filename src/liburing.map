@@ -151,3 +151,6 @@ LIBURING_2.16 {
 	global:
 		io_uring_setup_buf_ring_param;
 } LIBURING_2.15;
+
+LIBURING_2.17 {
+} LIBURING_2.16;
