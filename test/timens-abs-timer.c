@@ -8,12 +8,9 @@
  * deadline submitted from inside a CLONE_NEWTIME namespace fires
  * immediately instead of after the requested interval.
  *
- * The test forks a child, enters a fresh user namespace plus
- * time namespace with a -10s monotonic offset, submits an
- * absolute deadline of now + 1s on each path, and asserts the
- * call returns after ~1s rather than after <100ms. The test is
- * skipped if the kernel lacks CLONE_NEWTIME support or the
- * caller cannot create a user namespace.
+ * For each clock, move only that clock back by 2s in a fresh time
+ * namespace. A deadline 1s ahead then looks expired if the kernel
+ * converts it using the other clock's offset.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -56,11 +53,11 @@ static int write_one(const char *path, const char *buf)
 	return 0;
 }
 
-static int enter_unpriv_userns_timens(void)
+static int enter_unpriv_userns(void)
 {
 	int ret;
 
-	ret = unshare(CLONE_NEWUSER | CLONE_NEWTIME);
+	ret = unshare(CLONE_NEWUSER);
 	if (ret < 0)
 		return -errno;
 
@@ -71,10 +68,6 @@ static int enter_unpriv_userns_timens(void)
 	if (write_one("/proc/self/gid_map", "0 0 1\n") < 0)
 		return -errno;
 
-	/* -10s monotonic offset: host_monotonic - 10s inside this ns. */
-	if (write_one("/proc/self/timens_offsets", "monotonic -10 0\n") < 0)
-		return -errno;
-
 	return 0;
 }
 
@@ -83,11 +76,11 @@ static unsigned long long ts_to_ns(const struct timespec *ts)
 	return ts->tv_sec * 1000000000ULL + ts->tv_nsec;
 }
 
-static long long elapsed_ns(const struct timespec *start)
+static long long elapsed_ns(clockid_t clk, const struct timespec *start)
 {
 	struct timespec now;
 
-	if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+	if (clock_gettime(clk, &now) < 0)
 		return -errno;
 	return ts_to_ns(&now) - ts_to_ns(start);
 }
@@ -139,7 +132,7 @@ static int test_op_timeout_abs(void)
 	}
 	io_uring_cqe_seen(&ring, cqe);
 
-	elapsed = elapsed_ns(&start);
+	elapsed = elapsed_ns(CLOCK_MONOTONIC, &start);
 	io_uring_queue_exit(&ring);
 
 	if (elapsed < 0) {
@@ -165,7 +158,7 @@ static int test_op_timeout_abs(void)
  * Path 2: io_uring_enter with IORING_ENTER_ABS_TIMER, parsed
  * inline in io_uring/wait.c::io_cqring_wait().
  */
-static int test_enter_abs_timer(void)
+static int test_enter_abs_timer(clockid_t clk)
 {
 	struct io_uring_getevents_arg arg;
 	struct __kernel_timespec kts;
@@ -180,7 +173,20 @@ static int test_enter_abs_timer(void)
 		return T_EXIT_FAIL;
 	}
 
-	if (clock_gettime(CLOCK_MONOTONIC, &start) < 0) {
+	if (clk == CLOCK_BOOTTIME) {
+		struct io_uring_clock_register cr = { .clockid = clk };
+
+		ret = io_uring_register_clock(&ring, &cr);
+		if (ret) {
+			io_uring_queue_exit(&ring);
+			if (ret == -EINVAL)
+				return T_EXIT_SKIP;
+			fprintf(stderr, "register CLOCK_BOOTTIME: %d\n", ret);
+			return T_EXIT_FAIL;
+		}
+	}
+
+	if (clock_gettime(clk, &start) < 0) {
 		perror("clock_gettime");
 		io_uring_queue_exit(&ring);
 		return T_EXIT_FAIL;
@@ -203,72 +209,55 @@ static int test_enter_abs_timer(void)
 			"io_uring_enter2 returned %d, expected -ETIME (%d)\n",
 			ret, -ETIME);
 		io_uring_queue_exit(&ring);
-		if (ret == -EINVAL)
+		if (ret == -EINVAL && clk == CLOCK_MONOTONIC)
 			return T_EXIT_SKIP;
 		return T_EXIT_FAIL;
 	}
 
-	elapsed = elapsed_ns(&start);
+	elapsed = elapsed_ns(clk, &start);
 	io_uring_queue_exit(&ring);
 
 	if (elapsed < 0) {
 		fprintf(stderr, "elapsed_ns failed\n");
 		return T_EXIT_FAIL;
 	}
-	if ((unsigned long long) elapsed < BUG_OBSERVED_NS) {
-		fprintf(stderr,
-			"IORING_ENTER_ABS_TIMER fired after %lld ns, expected ~%llu ns. "
-			"Likely missing timens_ktime_to_host() on the ABS_TIMER branch.\n",
-			elapsed, EXPECTED_NS);
-		return T_EXIT_FAIL;
-	}
 	if ((unsigned long long) elapsed < MIN_OBSERVED_NS) {
-		fprintf(stderr,
-			"IORING_ENTER_ABS_TIMER fired early at %lld ns\n", elapsed);
+		fprintf(stderr, "IORING_ENTER_ABS_TIMER (%s) fired early at %lld ns\n",
+			clk == CLOCK_BOOTTIME ? "CLOCK_BOOTTIME" : "CLOCK_MONOTONIC",
+			elapsed);
 		return T_EXIT_FAIL;
 	}
 	return T_EXIT_PASS;
 }
 
-/*
- * Run the actual io_uring tests inside the new time namespace.
- * unshare(CLONE_NEWTIME) does not move the caller into the new
- * namespace, only its future children. So the caller sets up
- * userns and timens, writes the offset, then forks once more to
- * enter the new time namespace.
- */
-static int run_tests_in_timens_grandchild(void)
+static int test_in_timens(clockid_t clk)
 {
-	struct timespec probe;
 	int ret;
 
-	/*
-	 * Sanity check: clock_gettime should reflect the -10s offset.
-	 * If it does not, the offset was not applied and the test
-	 * would silently appear to pass on an unpatched kernel.
-	 */
-	if (clock_gettime(CLOCK_MONOTONIC, &probe) < 0) {
-		perror("clock_gettime");
-		return T_EXIT_FAIL;
-	}
+	if (clk == CLOCK_BOOTTIME)
+		return test_enter_abs_timer(clk);
 
 	ret = test_op_timeout_abs();
 	if (ret != T_EXIT_PASS)
 		return ret;
 
-	return test_enter_abs_timer();
+	return test_enter_abs_timer(clk);
 }
 
-static int run_in_timens(void)
+static int run_in_timens(clockid_t clk)
 {
+	const char *offsets = clk == CLOCK_MONOTONIC ?
+		"monotonic -2 0\nboottime 0 0\n" :
+		"monotonic 0 0\nboottime -2 0\n";
 	pid_t pid;
 	int status, ret;
 
-	ret = enter_unpriv_userns_timens();
-	if (ret == -EPERM || ret == -ENOSPC || ret == -EINVAL || ret == -ENOENT)
+	/* Only children enter the new time namespace. */
+	if (unshare(CLONE_NEWTIME) < 0)
 		return T_EXIT_SKIP;
+	ret = write_one("/proc/self/timens_offsets", offsets);
 	if (ret) {
-		fprintf(stderr, "userns/timens setup: %s\n", strerror(-ret));
+		fprintf(stderr, "timens_offsets: %s\n", strerror(-ret));
 		return T_EXIT_SKIP;
 	}
 
@@ -278,7 +267,7 @@ static int run_in_timens(void)
 		return T_EXIT_FAIL;
 	}
 	if (pid == 0)
-		_exit(run_tests_in_timens_grandchild());
+		_exit(test_in_timens(clk));
 
 	if (waitpid(pid, &status, 0) < 0) {
 		perror("waitpid (timens)");
@@ -291,25 +280,22 @@ static int run_in_timens(void)
 
 int main(int argc, char *argv[])
 {
-	pid_t pid;
-	int status;
+	int ret;
 
 	if (argc > 1)
 		return T_EXIT_SKIP;
 
-	pid = fork();
-	if (pid < 0) {
-		perror("fork");
-		return T_EXIT_FAIL;
-	}
-	if (pid == 0)
-		_exit(run_in_timens());
+	if (enter_unpriv_userns())
+		return T_EXIT_SKIP;
 
-	if (waitpid(pid, &status, 0) < 0) {
-		perror("waitpid");
-		return T_EXIT_FAIL;
+	ret = run_in_timens(CLOCK_MONOTONIC);
+	if (ret != T_EXIT_PASS)
+		return ret;
+
+	ret = run_in_timens(CLOCK_BOOTTIME);
+	if (ret == T_EXIT_SKIP) {
+		fprintf(stderr, "Skipping CLOCK_BOOTTIME\n");
+		return T_EXIT_PASS;
 	}
-	if (WIFEXITED(status))
-		return WEXITSTATUS(status);
-	return T_EXIT_FAIL;
+	return ret;
 }
