@@ -5,6 +5,8 @@
 #include <sanitizer/asan_interface.h>
 #include <stdlib.h>
 #include "liburing.h"
+#include <sys/epoll.h>
+#include <linux/futex.h>
 
 static inline void sanitize_sqe_addr(struct io_uring_sqe *sqe)
 {
@@ -54,37 +56,208 @@ static inline void sanitize_sqe_all_addrs(struct io_uring_sqe *sqe)
 static inline void sanitize_sqe_nop(struct io_uring_sqe *sqe)
 {
 }
+static inline void sanitize_sqe_iovecs(struct io_uring_sqe *sqe)
+{
+	const struct iovec *iov = (const struct iovec *) (uintptr_t) sqe->addr;
+
+	/*
+	 * With a selected buffer the kernel only takes iov_len from each
+	 * entry to size the buffer to pick, iov_base is never used, and a
+	 * valid program may leave a stale pointer there. Check the array
+	 * alone then.
+	 */
+	if (sqe->flags & IOSQE_BUFFER_SELECT) {
+		if (iov)
+			liburing_sanitize_region(iov, sqe->len * sizeof(*iov));
+	} else {
+		liburing_sanitize_iovecs(iov, sqe->len);
+	}
+}
+static inline void sanitize_sqe_msghdr(struct io_uring_sqe *sqe)
+{
+	const struct msghdr *msg = (const struct msghdr *) (uintptr_t) sqe->addr;
+
+	/*
+	 * Reading the header is instrumented as well, so a msghdr that has
+	 * been freed is reported from here. The kernel then reads the iovec
+	 * array with every buffer it describes, the address and the control
+	 * data, so check all of those too, with the iovec array alone under
+	 * IOSQE_BUFFER_SELECT as in sanitize_sqe_iovecs().
+	 */
+	if (!msg)
+		return;
+	if (msg->msg_iovlen) {
+		if (sqe->flags & IOSQE_BUFFER_SELECT)
+			liburing_sanitize_region(msg->msg_iov,
+					 (unsigned int) (msg->msg_iovlen *
+							 sizeof(struct iovec)));
+		else
+			liburing_sanitize_iovecs(msg->msg_iov,
+						 (unsigned int) msg->msg_iovlen);
+	}
+	/*
+	 * A multishot recvmsg gets the address and the control data written
+	 * into the receive buffer itself, the msghdr only provides their
+	 * sizes, so msg_name and msg_control are not used as pointers there.
+	 */
+	if (sqe->opcode == IORING_OP_RECVMSG &&
+	    (sqe->ioprio & IORING_RECV_MULTISHOT))
+		return;
+	if (msg->msg_name && msg->msg_namelen)
+		liburing_sanitize_region(msg->msg_name, msg->msg_namelen);
+	if (msg->msg_control && msg->msg_controllen)
+		liburing_sanitize_region(msg->msg_control,
+					 (unsigned int) msg->msg_controllen);
+}
+
+/*
+ * read and write move len bytes between the file and addr. With a selected
+ * buffer the kernel ignores addr and reads into the buffer it picks, len
+ * only being the maximum size, so addr is not looked at then.
+ */
+static inline void sanitize_sqe_buffer(struct io_uring_sqe *sqe)
+{
+	if (sqe->flags & IOSQE_BUFFER_SELECT)
+		return;
+	liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+				 sqe->len);
+}
+
+/*
+ * send and send_zc take len bytes from addr, unless the send is vectored
+ * and addr holds len iovecs, or the data comes from a registered buffer or a
+ * selected buffer and addr is not used at all. The set of ioprio flags the
+ * kernel accepts differs between the two. addr2, when set, is the
+ * destination address of addr_len bytes.
+ */
+static inline void sanitize_sqe_send(struct io_uring_sqe *sqe)
+{
+	unsigned int flags = sqe->ioprio;
+	unsigned int valid = IORING_RECVSEND_POLL_FIRST |
+			     IORING_RECVSEND_BUNDLE |
+			     IORING_SEND_VECTORIZED |
+			     IORING_RECVSEND_FIXED_BUF;
+
+	if (sqe->opcode == IORING_OP_SEND_ZC)
+		valid = IORING_RECVSEND_POLL_FIRST |
+			IORING_RECVSEND_FIXED_BUF |
+			IORING_SEND_ZC_REPORT_USAGE |
+			IORING_SEND_VECTORIZED;
+	/*
+	 * Flags the kernel does not know fail the SQE before any buffer is
+	 * looked at, so there is nothing to check then, and the layout the
+	 * flags would describe cannot be trusted either.
+	 */
+	if (flags & ~valid)
+		return;
+
+	if (flags & IORING_SEND_VECTORIZED) {
+		liburing_sanitize_iovecs((const struct iovec *) (uintptr_t)
+					 sqe->addr, sqe->len);
+	} else if (!(flags & IORING_RECVSEND_FIXED_BUF) &&
+		   !(sqe->flags & IOSQE_BUFFER_SELECT)) {
+		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+					 sqe->len);
+	}
+	if (sqe->addr2)
+		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr2,
+					 sqe->addr_len);
+}
+
+/*
+ * recv fills len bytes at addr, unless a selected or registered buffer or
+ * bundling supplies the buffer and addr is not used at all.
+ */
+static inline void sanitize_sqe_recv(struct io_uring_sqe *sqe)
+{
+	if (!(sqe->flags & IOSQE_BUFFER_SELECT) &&
+	    !(sqe->ioprio & (IORING_RECVSEND_FIXED_BUF |
+			     IORING_RECVSEND_BUNDLE)))
+		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+					 sqe->len);
+}
+/*
+ * The timeout is read from a struct __kernel_timespec at addr, unless it is
+ * passed as a value with IORING_TIMEOUT_IMMEDIATE_ARG.
+ */
+static inline void sanitize_sqe_timespec(struct io_uring_sqe *sqe)
+{
+	if (!(sqe->timeout_flags & IORING_TIMEOUT_IMMEDIATE_ARG))
+		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+					 sizeof(struct __kernel_timespec));
+}
+
+/*
+ * A timeout or link timeout update reads its new timespec from addr2, unless
+ * the time is passed as a value with IORING_TIMEOUT_IMMEDIATE_ARG, which
+ * must not be looked at as a pointer at all. A plain removal carries no
+ * timespec.
+ */
+static inline void sanitize_sqe_timeout_update(struct io_uring_sqe *sqe)
+{
+	if (sqe->timeout_flags & IORING_TIMEOUT_IMMEDIATE_ARG)
+		return;
+	if (sqe->timeout_flags & IORING_TIMEOUT_UPDATE_MASK)
+		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr2,
+					 sizeof(struct __kernel_timespec));
+	else
+		sanitize_sqe_addr2(sqe);
+}
+/*
+ * futex_wait and futex_wake operate on a u32 at addr.
+ */
+static inline void sanitize_sqe_u32(struct io_uring_sqe *sqe)
+{
+	liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+				 sizeof(__u32));
+}
+
+/*
+ * futex_waitv reads len struct futex_waitv from addr, and epoll_wait fills
+ * up to len struct epoll_event at addr.
+ */
+static inline void sanitize_sqe_futexv(struct io_uring_sqe *sqe)
+{
+	liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+				 sqe->len * sizeof(struct futex_waitv));
+}
+
+static inline void sanitize_sqe_epoll_events(struct io_uring_sqe *sqe)
+{
+	liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+				 sqe->len * sizeof(struct epoll_event));
+}
 
 typedef void (*sanitize_sqe_handler)(struct io_uring_sqe *sqe);
 static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_NOP] = sanitize_sqe_nop,
-	[IORING_OP_READV] = sanitize_sqe_addr,
-	[IORING_OP_WRITEV] = sanitize_sqe_addr,
+	[IORING_OP_READV] = sanitize_sqe_iovecs,
+	[IORING_OP_WRITEV] = sanitize_sqe_iovecs,
 	[IORING_OP_FSYNC] = sanitize_sqe_addr,
 	[IORING_OP_READ_FIXED] = sanitize_sqe_addr,
 	[IORING_OP_WRITE_FIXED] = sanitize_sqe_addr,
 	[IORING_OP_POLL_ADD] = sanitize_sqe_addr,
 	[IORING_OP_POLL_REMOVE] = sanitize_sqe_nop,
 	[IORING_OP_SYNC_FILE_RANGE] = sanitize_sqe_addr,
-	[IORING_OP_SENDMSG] = sanitize_sqe_addr,
-	[IORING_OP_RECVMSG] = sanitize_sqe_addr,
-	[IORING_OP_TIMEOUT] = sanitize_sqe_addr,
-	[IORING_OP_TIMEOUT_REMOVE] = sanitize_sqe_addr2,
+	[IORING_OP_SENDMSG] = sanitize_sqe_msghdr,
+	[IORING_OP_RECVMSG] = sanitize_sqe_msghdr,
+	[IORING_OP_TIMEOUT] = sanitize_sqe_timespec,
+	[IORING_OP_TIMEOUT_REMOVE] = sanitize_sqe_timeout_update,
 	[IORING_OP_ACCEPT] = sanitize_sqe_addr_and_add2,
 	[IORING_OP_ASYNC_CANCEL] = sanitize_sqe_nop,
-	[IORING_OP_LINK_TIMEOUT] = sanitize_sqe_addr,
+	[IORING_OP_LINK_TIMEOUT] = sanitize_sqe_timespec,
 	[IORING_OP_CONNECT] = sanitize_sqe_addr,
 	[IORING_OP_FALLOCATE] = sanitize_sqe_nop,
 	[IORING_OP_OPENAT] = sanitize_sqe_addr,
 	[IORING_OP_CLOSE] = sanitize_sqe_addr,
 	[IORING_OP_FILES_UPDATE] = sanitize_sqe_addr,
 	[IORING_OP_STATX] = sanitize_sqe_addr_and_add2,
-	[IORING_OP_READ] = sanitize_sqe_addr,
-	[IORING_OP_WRITE] = sanitize_sqe_addr,
+	[IORING_OP_READ] = sanitize_sqe_buffer,
+	[IORING_OP_WRITE] = sanitize_sqe_buffer,
 	[IORING_OP_FADVISE] = sanitize_sqe_nop,
 	[IORING_OP_MADVISE] = sanitize_sqe_addr,
-	[IORING_OP_SEND] = sanitize_sqe_addr_and_add2,
-	[IORING_OP_RECV] = sanitize_sqe_addr,
+	[IORING_OP_SEND] = sanitize_sqe_send,
+	[IORING_OP_RECV] = sanitize_sqe_recv,
 	[IORING_OP_OPENAT2] = sanitize_sqe_addr_and_add2,
 	[IORING_OP_EPOLL_CTL] = sanitize_sqe_addr,
 	[IORING_OP_SPLICE] = sanitize_sqe_nop,
@@ -104,21 +277,21 @@ static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_GETXATTR] = sanitize_sqe_all_addrs,
 	[IORING_OP_SOCKET] = sanitize_sqe_addr,
 	[IORING_OP_URING_CMD] = sanitize_sqe_uring_cmd,
-	[IORING_OP_SEND_ZC] = sanitize_sqe_addr_and_add2,
-	[IORING_OP_SENDMSG_ZC] = sanitize_sqe_addr,
+	[IORING_OP_SEND_ZC] = sanitize_sqe_send,
+	[IORING_OP_SENDMSG_ZC] = sanitize_sqe_msghdr,
 	[IORING_OP_READ_MULTISHOT] = sanitize_sqe_addr,
 	[IORING_OP_WAITID] = sanitize_sqe_addr_and_add2,
-	[IORING_OP_FUTEX_WAIT] = sanitize_sqe_addr,
-	[IORING_OP_FUTEX_WAKE] = sanitize_sqe_addr,
-	[IORING_OP_FUTEX_WAITV] = sanitize_sqe_addr,
+	[IORING_OP_FUTEX_WAIT] = sanitize_sqe_u32,
+	[IORING_OP_FUTEX_WAKE] = sanitize_sqe_u32,
+	[IORING_OP_FUTEX_WAITV] = sanitize_sqe_futexv,
 	[IORING_OP_FIXED_FD_INSTALL] = sanitize_sqe_addr,
 	[IORING_OP_FTRUNCATE] = sanitize_sqe_addr,
 	[IORING_OP_BIND] = sanitize_sqe_addr,
 	[IORING_OP_LISTEN] = sanitize_sqe_addr,
 	[IORING_OP_RECV_ZC] = sanitize_sqe_addr,
-	[IORING_OP_EPOLL_WAIT] = sanitize_sqe_addr,
-	[IORING_OP_READV_FIXED] = sanitize_sqe_addr,
-	[IORING_OP_WRITEV_FIXED] = sanitize_sqe_addr,
+	[IORING_OP_EPOLL_WAIT] = sanitize_sqe_epoll_events,
+	[IORING_OP_READV_FIXED] = sanitize_sqe_iovecs,
+	[IORING_OP_WRITEV_FIXED] = sanitize_sqe_iovecs,
 	[IORING_OP_PIPE] = sanitize_sqe_addr,
 	[IORING_OP_NOP128] = sanitize_sqe_nop,
 	[IORING_OP_URING_CMD128] = sanitize_sqe_uring_cmd,
@@ -194,8 +367,14 @@ void liburing_sanitize_address(const void *addr)
 
 void liburing_sanitize_region(const void *addr, unsigned int len)
 {
-	if (__asan_region_is_poisoned((void *)addr, len) != 0) {
-		__asan_describe_address((void *)addr);
+	void *bad = __asan_region_is_poisoned((void *)addr, len);
+
+	if (bad) {
+		/*
+		 * The first poisoned byte, not the start of the region, is
+		 * what the report should point at.
+		 */
+		__asan_describe_address(bad);
 		exit(1);
 	}
 }

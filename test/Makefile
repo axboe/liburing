@@ -84,6 +84,7 @@ test_srcs := \
 	buf-ring-put.c \
 	buf-ring-stress.c \
 	buf-ring-upgrade.c \
+	buf-select-iov-sanitize.c \
 	cancel-fd-userdata.c \
 	cancel-race.c \
 	cbpf_filter.c \
@@ -260,6 +261,7 @@ test_srcs := \
 	rsrc_tags.c \
 	rw_merge_test.c \
 	sanitize-null.c \
+	sanitize-stale-ptrs.c \
 	self.c \
 	recvsend_bundle.c \
 	recvsend_bundle-inc.c \
@@ -331,9 +333,14 @@ test_srcs := \
 
 # Please keep this list sorted alphabetically.
 asan_test_srcs := \
+	xfail_futex_epoll_out_of_scope.c \
 	xfail_prep_link_timeout_out_of_scope.c \
+	xfail_readv_iovecs_out_of_scope.c \
 	xfail_register_buffers_out_of_scope.c \
+	xfail_rw_buffers_out_of_scope.c \
+	xfail_sendmsg_msghdr_out_of_scope.c \
 	xfail_submit_wait_out_of_scope.c \
+	xfail_timeout_timespec_out_of_scope.c \
 	# EOL
 
 all_targets :=
