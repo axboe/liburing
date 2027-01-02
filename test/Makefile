@@ -261,6 +261,7 @@ test_srcs := \
 	rsrc_tags.c \
 	rw_merge_test.c \
 	sanitize-null.c \
+	sanitize-sqe-ignored.c \
 	sanitize-stale-ptrs.c \
 	self.c \
 	recvsend_bundle.c \
@@ -341,6 +342,7 @@ asan_test_srcs := \
 	xfail_sendmsg_msghdr_out_of_scope.c \
 	xfail_submit_wait_out_of_scope.c \
 	xfail_timeout_timespec_out_of_scope.c \
+	xfail_waitid_sqe_extents_out_of_scope.c \
 	# EOL
 
 all_targets :=

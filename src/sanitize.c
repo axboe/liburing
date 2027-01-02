@@ -6,7 +6,9 @@
 #include <stdlib.h>
 #include "liburing.h"
 #include <sys/epoll.h>
+#include <sys/resource.h>
 #include <linux/futex.h>
+#include <linux/limits.h>
 
 static inline void sanitize_sqe_addr(struct io_uring_sqe *sqe)
 {
@@ -46,12 +48,6 @@ static inline void sanitize_sqe_addr_and_add2(struct io_uring_sqe *sqe)
 {
 	sanitize_sqe_addr(sqe);
 	sanitize_sqe_addr2(sqe);
-}
-static inline void sanitize_sqe_all_addrs(struct io_uring_sqe *sqe)
-{
-	sanitize_sqe_addr(sqe);
-	sanitize_sqe_addr2(sqe);
-	sanitize_sqe_addr3(sqe);
 }
 static inline void sanitize_sqe_nop(struct io_uring_sqe *sqe)
 {
@@ -228,6 +224,140 @@ static inline void sanitize_sqe_epoll_events(struct io_uring_sqe *sqe)
 				 sqe->len * sizeof(struct epoll_event));
 }
 
+/*
+ * Single-shot accept reads the buffer length from addr2 and writes the peer
+ * address to addr and the updated length back to addr2. Multishot accept
+ * requires both to be NULL and rejects non-NULL pointers before touching them.
+ */
+static inline void sanitize_sqe_accept(struct io_uring_sqe *sqe)
+{
+	const socklen_t *addrlen;
+
+	if (sqe->ioprio & IORING_ACCEPT_MULTISHOT)
+		return;
+	addrlen = (const socklen_t *) (uintptr_t) sqe->addr2;
+	if (!addrlen)
+		return;
+	liburing_sanitize_region(addrlen, sizeof(*addrlen));
+	if (sqe->addr) {
+		int len = (int) *addrlen;
+
+		if (len > 0) {
+			if ((size_t) len > sizeof(struct sockaddr_storage))
+				len = sizeof(struct sockaddr_storage);
+			liburing_sanitize_region((const void *) (uintptr_t)
+						 sqe->addr, (unsigned int) len);
+		}
+	}
+}
+
+/*
+ * connect and bind copy addr2 bytes from addr via move_addr_to_kernel(),
+ * which rejects zero or lengths above sizeof(struct sockaddr_storage) before
+ * reading the address.
+ */
+static inline void sanitize_sqe_sockaddr(struct io_uring_sqe *sqe)
+{
+	if (sqe->addr2 && sqe->addr2 <= sizeof(struct sockaddr_storage))
+		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+					 (unsigned int) sqe->addr2);
+}
+
+/*
+ * files_update reads len file descriptors from addr; the kernel caps the
+ * fixed file table at IORING_MAX_FIXED_FILES (1U << 20).
+ */
+static inline void sanitize_sqe_files_update(struct io_uring_sqe *sqe)
+{
+	if (sqe->addr && sqe->len && sqe->len <= (1U << 20))
+		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+					 (unsigned int) (sqe->len * sizeof(int)));
+}
+
+/*
+ * statx reads the path at addr and writes a full struct statx to addr2.
+ */
+static inline void sanitize_sqe_statx(struct io_uring_sqe *sqe)
+{
+	sanitize_sqe_addr(sqe);
+#if defined(CONFIG_HAVE_STATX) || defined(CONFIG_HAVE_GLIBC_STATX)
+	liburing_sanitize_region((const void *) (uintptr_t) sqe->addr2,
+				 sizeof(struct statx));
+#else
+	sanitize_sqe_addr2(sqe);
+#endif
+}
+
+/*
+ * openat2 reads the path at addr and copies len bytes of struct open_how from
+ * addr2 via copy_struct_from_user(), which rejects lengths below
+ * sizeof(struct open_how) or above a page before reading.
+ */
+static inline void sanitize_sqe_openat2(struct io_uring_sqe *sqe)
+{
+	sanitize_sqe_addr(sqe);
+	if (sqe->len >= sizeof(struct open_how) && sqe->len <= 4096)
+		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr2,
+					 sqe->len);
+}
+
+/*
+ * epoll_ctl only reads struct epoll_event at addr for operations that take an
+ * event. EPOLL_CTL_DEL ignores addr completely.
+ */
+static inline void sanitize_sqe_epoll_ctl(struct io_uring_sqe *sqe)
+{
+	if (sqe->len != EPOLL_CTL_DEL)
+		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+					 sizeof(struct epoll_event));
+}
+
+/*
+ * xattr operations take name at addr, value of len bytes at addr2, and path at
+ * addr3 for the path-based variants. With len == 0 the kernel does not touch
+ * value (size query for getxattr, empty value for setxattr), and lengths above
+ * XATTR_SIZE_MAX are rejected with -E2BIG before value is accessed.
+ */
+static inline void sanitize_sqe_fxattr(struct io_uring_sqe *sqe)
+{
+	sanitize_sqe_addr(sqe);
+	if (sqe->len && sqe->len <= XATTR_SIZE_MAX)
+		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr2,
+					 sqe->len);
+}
+
+static inline void sanitize_sqe_xattr(struct io_uring_sqe *sqe)
+{
+	sanitize_sqe_fxattr(sqe);
+	sanitize_sqe_addr3(sqe);
+}
+
+/*
+ * Single-shot waitid writes siginfo_t to addr2 when set, and struct rusage to
+ * addr when IORING_WAITID_RUSAGE is set. Multishot and CQE32 modes reject
+ * non-NULL pointers before touching them.
+ */
+static inline void sanitize_sqe_waitid(struct io_uring_sqe *sqe)
+{
+	if (sqe->waitid_flags & (IORING_WAITID_MULTISHOT | IORING_WAITID_CQE32))
+		return;
+	if (sqe->addr2)
+		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr2,
+					 sizeof(siginfo_t));
+	if ((sqe->waitid_flags & IORING_WAITID_RUSAGE) && sqe->addr)
+		liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+					 sizeof(struct rusage));
+}
+
+/*
+ * pipe writes two file descriptors (int fds[2]) to addr.
+ */
+static inline void sanitize_sqe_pipe(struct io_uring_sqe *sqe)
+{
+	liburing_sanitize_region((const void *) (uintptr_t) sqe->addr,
+				 2 * sizeof(int));
+}
+
 typedef void (*sanitize_sqe_handler)(struct io_uring_sqe *sqe);
 static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_NOP] = sanitize_sqe_nop,
@@ -243,23 +373,23 @@ static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_RECVMSG] = sanitize_sqe_msghdr,
 	[IORING_OP_TIMEOUT] = sanitize_sqe_timespec,
 	[IORING_OP_TIMEOUT_REMOVE] = sanitize_sqe_timeout_update,
-	[IORING_OP_ACCEPT] = sanitize_sqe_addr_and_add2,
+	[IORING_OP_ACCEPT] = sanitize_sqe_accept,
 	[IORING_OP_ASYNC_CANCEL] = sanitize_sqe_nop,
 	[IORING_OP_LINK_TIMEOUT] = sanitize_sqe_timespec,
-	[IORING_OP_CONNECT] = sanitize_sqe_addr,
+	[IORING_OP_CONNECT] = sanitize_sqe_sockaddr,
 	[IORING_OP_FALLOCATE] = sanitize_sqe_nop,
 	[IORING_OP_OPENAT] = sanitize_sqe_addr,
 	[IORING_OP_CLOSE] = sanitize_sqe_addr,
-	[IORING_OP_FILES_UPDATE] = sanitize_sqe_addr,
-	[IORING_OP_STATX] = sanitize_sqe_addr_and_add2,
+	[IORING_OP_FILES_UPDATE] = sanitize_sqe_files_update,
+	[IORING_OP_STATX] = sanitize_sqe_statx,
 	[IORING_OP_READ] = sanitize_sqe_buffer,
 	[IORING_OP_WRITE] = sanitize_sqe_buffer,
 	[IORING_OP_FADVISE] = sanitize_sqe_nop,
 	[IORING_OP_MADVISE] = sanitize_sqe_addr,
 	[IORING_OP_SEND] = sanitize_sqe_send,
 	[IORING_OP_RECV] = sanitize_sqe_recv,
-	[IORING_OP_OPENAT2] = sanitize_sqe_addr_and_add2,
-	[IORING_OP_EPOLL_CTL] = sanitize_sqe_addr,
+	[IORING_OP_OPENAT2] = sanitize_sqe_openat2,
+	[IORING_OP_EPOLL_CTL] = sanitize_sqe_epoll_ctl,
 	[IORING_OP_SPLICE] = sanitize_sqe_nop,
 	[IORING_OP_PROVIDE_BUFFERS] = sanitize_sqe_addr,
 	[IORING_OP_REMOVE_BUFFERS] = sanitize_sqe_addr,
@@ -271,28 +401,28 @@ static const sanitize_sqe_handler sanitize_handlers[IORING_OP_LAST] = {
 	[IORING_OP_SYMLINKAT] = sanitize_sqe_addr_and_add2,
 	[IORING_OP_LINKAT] = sanitize_sqe_addr_and_add2,
 	[IORING_OP_MSG_RING] = sanitize_sqe_nop,
-	[IORING_OP_FSETXATTR] = sanitize_sqe_addr_and_add2,
-	[IORING_OP_SETXATTR] = sanitize_sqe_all_addrs,
-	[IORING_OP_FGETXATTR] = sanitize_sqe_addr_and_add2,
-	[IORING_OP_GETXATTR] = sanitize_sqe_all_addrs,
+	[IORING_OP_FSETXATTR] = sanitize_sqe_fxattr,
+	[IORING_OP_SETXATTR] = sanitize_sqe_xattr,
+	[IORING_OP_FGETXATTR] = sanitize_sqe_fxattr,
+	[IORING_OP_GETXATTR] = sanitize_sqe_xattr,
 	[IORING_OP_SOCKET] = sanitize_sqe_addr,
 	[IORING_OP_URING_CMD] = sanitize_sqe_uring_cmd,
 	[IORING_OP_SEND_ZC] = sanitize_sqe_send,
 	[IORING_OP_SENDMSG_ZC] = sanitize_sqe_msghdr,
 	[IORING_OP_READ_MULTISHOT] = sanitize_sqe_addr,
-	[IORING_OP_WAITID] = sanitize_sqe_addr_and_add2,
+	[IORING_OP_WAITID] = sanitize_sqe_waitid,
 	[IORING_OP_FUTEX_WAIT] = sanitize_sqe_u32,
 	[IORING_OP_FUTEX_WAKE] = sanitize_sqe_u32,
 	[IORING_OP_FUTEX_WAITV] = sanitize_sqe_futexv,
 	[IORING_OP_FIXED_FD_INSTALL] = sanitize_sqe_addr,
 	[IORING_OP_FTRUNCATE] = sanitize_sqe_addr,
-	[IORING_OP_BIND] = sanitize_sqe_addr,
+	[IORING_OP_BIND] = sanitize_sqe_sockaddr,
 	[IORING_OP_LISTEN] = sanitize_sqe_addr,
 	[IORING_OP_RECV_ZC] = sanitize_sqe_addr,
 	[IORING_OP_EPOLL_WAIT] = sanitize_sqe_epoll_events,
 	[IORING_OP_READV_FIXED] = sanitize_sqe_iovecs,
 	[IORING_OP_WRITEV_FIXED] = sanitize_sqe_iovecs,
-	[IORING_OP_PIPE] = sanitize_sqe_addr,
+	[IORING_OP_PIPE] = sanitize_sqe_pipe,
 	[IORING_OP_NOP128] = sanitize_sqe_nop,
 	[IORING_OP_URING_CMD128] = sanitize_sqe_uring_cmd,
 	[IORING_OP_COPY_FILE_RANGE] = sanitize_sqe_nop,
@@ -328,14 +458,14 @@ void liburing_sanitize_ring(struct io_uring *ring)
 	unsigned shift = io_uring_sqe_shift(ring);
 	unsigned head;
 
-	if (ring->flags & IORING_SETUP_SQ_REWIND)
-		return;
-
 	/*
+	 * With SQ_REWIND, every submission begins at slot 0 up to sqe_tail.
 	 * With SQPOLL, SQEs past the SQ head may be complete, so check only the
 	 * new SQEs from sq->sqe_head. Must run before __io_uring_flush_sq().
 	 */
-	if (ring->flags & IORING_SETUP_SQPOLL)
+	if (ring->flags & IORING_SETUP_SQ_REWIND)
+		head = 0;
+	else if (ring->flags & IORING_SETUP_SQPOLL)
 		head = sq->sqe_head;
 	else
 		head = io_uring_load_sq_head(ring);
