@@ -333,6 +333,7 @@ test_srcs := \
 
 # Please keep this list sorted alphabetically.
 asan_test_srcs := \
+	xfail_ext_arg_wait_out_of_scope.c \
 	xfail_futex_epoll_out_of_scope.c \
 	xfail_prep_link_timeout_out_of_scope.c \
 	xfail_readv_iovecs_out_of_scope.c \
