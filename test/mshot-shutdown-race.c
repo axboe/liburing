@@ -35,7 +35,6 @@ struct thread_data {
 };
 
 static bool use_af_inet;
-static int received_bytes;
 
 #define CHECK(x)	do {					\
 	if (!(x)) {						\
@@ -109,23 +108,10 @@ static void create_sockets(struct thread_data *td)
 	close(listen_fd);
 }
 
-static int last_received_bytes;
-
-static void sig_alrm(int sig)
-{
-	if (received_bytes == last_received_bytes) {
-		fprintf(stderr, "Seems stuck, exit\n");
-		exit(1);
-	}
-	last_received_bytes = received_bytes;
-	alarm(5);
-}
-
 int main(int argc, char *argv[])
 {
 	static char buffer_bytes[BUF_COUNT * BUF_SIZE];
 	struct io_uring_buf_ring *ring;
-	struct sigaction act = { };
 	struct io_uring_sqe *sqe;
 	struct io_uring_cqe *cqe;
 	struct io_uring iouring;
@@ -136,11 +122,6 @@ int main(int argc, char *argv[])
 
 	if (argc > 1)
 		return T_EXIT_SKIP;
-
-	act.sa_handler = sig_alrm;
-	act.sa_flags = SA_RESTART;
-	sigaction(SIGALRM, &act, NULL);
-	alarm(5);
 
 	use_af_inet = !!getenv("TEST_USE_INET");
 
@@ -163,6 +144,7 @@ int main(int argc, char *argv[])
 	io_uring_buf_ring_advance(ring, BUF_COUNT);
 
 	for (i = 0; i < ITERATIONS; i++) {
+		int received_bytes = 0;
 		int expected_bytes;
 
 		td.nr_sends = (i & 1) + 1;
@@ -180,14 +162,21 @@ int main(int argc, char *argv[])
 
 		pthread_barrier_wait(&td.barrier);
 
-		received_bytes = 0;
 		received_eof = false;
 
 		while (!received_eof) {
-			cqe = NULL;
+			struct __kernel_timespec ts = { .tv_sec = 5 };
+
 			do {
-				io_uring_wait_cqe(&iouring, &cqe);
-			} while (!cqe);
+				err = io_uring_wait_cqe_timeout(&iouring, &cqe, &ts);
+			} while (err == -EINTR);
+			if (err) {
+				if (err == -ETIME)
+					fprintf(stderr, "Timed out waiting for CQE\n");
+				else
+					fprintf(stderr, "wait cqe: %d\n", err);
+				return T_EXIT_FAIL;
+			}
 
 			if (cqe->res > 0) {
 				CHECK(cqe->flags & IORING_CQE_F_MORE);
