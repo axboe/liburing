@@ -154,6 +154,9 @@ int __io_uring_get_cqe(struct io_uring *ring, struct io_uring_cqe **cqe_ptr,
 		.arg		= sigmask,
 	};
 
+	if (sigmask)
+		liburing_sanitize_region(sigmask, _NSIG / 8);
+
 	return _io_uring_get_cqe(ring, cqe_ptr, &data);
 }
 
@@ -314,6 +317,11 @@ static int io_uring_wait_cqes_new(struct io_uring *ring,
 		.arg		= &arg
 	};
 
+	if (ts)
+		liburing_sanitize_region(ts, sizeof(*ts));
+	if (sigmask)
+		liburing_sanitize_region(sigmask, _NSIG / 8);
+
 	if (min_wait_usec && ring->features & IORING_FEAT_MIN_TIMEOUT)
 		arg.min_wait_usec = min_wait_usec;
 
@@ -438,6 +446,11 @@ static int __io_uring_submit_and_wait_timeout(struct io_uring *ring,
 				.min_wait_usec	= min_wait,
 				.ts		= (unsigned long) ts
 			};
+
+			liburing_sanitize_region(ts, sizeof(*ts));
+			if (sigmask)
+				liburing_sanitize_region(sigmask, _NSIG / 8);
+
 			struct get_data data = {
 				.submit		= __io_uring_flush_sq(ring),
 				.wait_nr	= wait_nr,
