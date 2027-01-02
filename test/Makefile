@@ -337,6 +337,7 @@ asan_test_srcs := \
 	xfail_prep_link_timeout_out_of_scope.c \
 	xfail_readv_iovecs_out_of_scope.c \
 	xfail_register_buffers_out_of_scope.c \
+	xfail_register_nested_out_of_scope.c \
 	xfail_rw_buffers_out_of_scope.c \
 	xfail_sendmsg_msghdr_out_of_scope.c \
 	xfail_submit_wait_out_of_scope.c \

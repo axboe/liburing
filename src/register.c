@@ -10,6 +10,105 @@
 #include "liburing/io_uring.h"
 #include "liburing/sanitize.h"
 
+#ifdef CONFIG_USE_SANITIZER
+static void sanitize_buf_ring_reg(const struct io_uring_buf_reg *reg,
+				  unsigned int flags)
+{
+	liburing_sanitize_region(reg, sizeof(*reg));
+	if (!reg)
+		return;
+	if ((reg->flags | flags) & IOU_PBUF_RING_MMAP)
+		return;
+	if (reg->ring_addr && reg->ring_entries && reg->ring_entries <= 32768 &&
+	    !(reg->ring_entries & (reg->ring_entries - 1)))
+		liburing_sanitize_region((const void *) (uintptr_t) reg->ring_addr,
+					 reg->ring_entries *
+					 sizeof(struct io_uring_buf));
+}
+
+static void sanitize_zcrx_ifq(const struct io_uring_zcrx_ifq_reg *reg)
+{
+	liburing_sanitize_region(reg, sizeof(*reg));
+	if (!reg || (reg->flags & ZCRX_REG_IMPORT))
+		return;
+	if (reg->area_ptr)
+		liburing_sanitize_region((const void *) (uintptr_t) reg->area_ptr,
+					 sizeof(struct io_uring_zcrx_area_reg));
+	if (reg->region_ptr)
+		liburing_sanitize_region((const void *) (uintptr_t) reg->region_ptr,
+					 sizeof(struct io_uring_region_desc));
+}
+
+static void sanitize_region_reg(const struct io_uring_mem_region_reg *reg)
+{
+	const struct io_uring_region_desc *rd;
+	unsigned long page_size;
+
+	liburing_sanitize_region(reg, sizeof(*reg));
+	if (!reg || !reg->region_uptr)
+		return;
+	rd = (const struct io_uring_region_desc *) (uintptr_t) reg->region_uptr;
+	liburing_sanitize_region(rd, sizeof(*rd));
+	if (!(rd->flags & IORING_MEM_REGION_TYPE_USER) || !rd->user_addr ||
+	    !rd->size)
+		return;
+	page_size = (unsigned long) get_page_size();
+	if (((rd->user_addr | rd->size) & (page_size - 1)) != 0)
+		return;
+	if (rd->size <= UINT32_MAX)
+		liburing_sanitize_region((const void *) (uintptr_t) rd->user_addr,
+					 (unsigned int) rd->size);
+}
+
+static void sanitize_bpf_filter(const struct io_uring_bpf *bpf)
+{
+	liburing_sanitize_region(bpf, sizeof(*bpf));
+	if (!bpf)
+		return;
+	if (bpf->cmd_type == IO_URING_BPF_CMD_FILTER &&
+	    bpf->filter.filter_ptr && bpf->filter.filter_len &&
+	    bpf->filter.filter_len <= BPF_MAXINSNS)
+		liburing_sanitize_region((const void *) (uintptr_t)
+					 bpf->filter.filter_ptr,
+					 bpf->filter.filter_len *
+					 sizeof(struct sock_filter));
+}
+
+static void sanitize_query_hdr(const struct io_uring_query_hdr *query)
+{
+	unsigned long page_size = (unsigned long) get_page_size();
+	unsigned int nr = 0;
+
+	while (query && nr < 1000) {
+		liburing_sanitize_region(query, sizeof(*query));
+		if (query->query_data && query->size && query->size <= page_size)
+			liburing_sanitize_region((const void *) (uintptr_t)
+						 query->query_data,
+						 query->size);
+		query = (const struct io_uring_query_hdr *) (uintptr_t)
+			query->next_entry;
+		nr++;
+	}
+}
+#else
+static inline void sanitize_buf_ring_reg(const struct io_uring_buf_reg __maybe_unused *reg,
+					 unsigned int __maybe_unused flags)
+{
+}
+static inline void sanitize_zcrx_ifq(const struct io_uring_zcrx_ifq_reg __maybe_unused *reg)
+{
+}
+static inline void sanitize_region_reg(const struct io_uring_mem_region_reg __maybe_unused *reg)
+{
+}
+static inline void sanitize_bpf_filter(const struct io_uring_bpf __maybe_unused *bpf)
+{
+}
+static inline void sanitize_query_hdr(const struct io_uring_query_hdr __maybe_unused *query)
+{
+}
+#endif
+
 static inline int do_register(struct io_uring *ring, unsigned int opcode,
 			      const void *arg, unsigned int nr_args)
 {
@@ -355,7 +454,7 @@ int io_uring_register_buf_ring(struct io_uring *ring,
 	if (flags > UINT16_MAX)
 		return -EINVAL;
 
-	liburing_sanitize_region(reg, sizeof(*reg));
+	sanitize_buf_ring_reg(reg, flags);
 
 	reg->flags |= flags;
 	return do_register(ring, IORING_REGISTER_PBUF_RING, reg, 1);
@@ -398,7 +497,7 @@ int io_uring_register_sync_cancel(struct io_uring *ring,
 
 int io_uring_register_sync_msg(struct io_uring_sqe *sqe)
 {
-	liburing_sanitize_address(sqe);
+	liburing_sanitize_region(sqe, sizeof(*sqe));
 
 	return __sys_io_uring_register(-1, IORING_REGISTER_SEND_MSG_RING, sqe, 1);
 }
@@ -481,7 +580,7 @@ int __io_uring_clone_buffers(struct io_uring *dst, struct io_uring *src,
 int io_uring_register_ifq(struct io_uring *ring,
 			  struct io_uring_zcrx_ifq_reg *reg)
 {
-	liburing_sanitize_region(reg, sizeof(*reg));
+	sanitize_zcrx_ifq(reg);
 
 	return do_register(ring, IORING_REGISTER_ZCRX_IFQ, reg, 1);
 }
@@ -565,7 +664,7 @@ int io_uring_register_wait_reg(struct io_uring *ring,
 int io_uring_register_region(struct io_uring *ring,
 			     struct io_uring_mem_region_reg *reg)
 {
-	liburing_sanitize_region(reg, sizeof(*reg));
+	sanitize_region_reg(reg);
 
 	return do_register(ring, IORING_REGISTER_MEM_REGION, reg, 1);
 }
@@ -584,21 +683,21 @@ int io_uring_set_iowait(struct io_uring *ring, bool enable_iowait)
 int io_uring_register_bpf_filter(struct io_uring *ring,
 				 struct io_uring_bpf *bpf)
 {
-	liburing_sanitize_region(bpf, sizeof(*bpf));
+	sanitize_bpf_filter(bpf);
 
 	return do_register(ring, IORING_REGISTER_BPF_FILTER, bpf, 1);
 }
 
 int io_uring_register_bpf_filter_task(struct io_uring_bpf *bpf)
 {
-	liburing_sanitize_address(bpf);
+	sanitize_bpf_filter(bpf);
 
 	return __sys_io_uring_register(-1, IORING_REGISTER_BPF_FILTER, bpf, 1);
 }
 
 int io_uring_register_query(struct io_uring_query_hdr *query)
 {
-	liburing_sanitize_address(query);
+	sanitize_query_hdr(query);
 
 	return __sys_io_uring_register(-1, IORING_REGISTER_QUERY, query, 0);
 }
